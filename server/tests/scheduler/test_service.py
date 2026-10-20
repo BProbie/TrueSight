@@ -59,6 +59,10 @@ class FakeScheduler:
         self._report_jobs = report_jobs
 
     def add_job(self, func: Any, **kwargs: Any) -> None:
+        # 与 APScheduler 的 replace_existing=True 语义一致：同 id 就地替换，
+        # 这样「改间隔后重建」不会把任务注册成两份。
+        if kwargs.get("replace_existing"):
+            self.registered = [item for item in self.registered if item["id"] != kwargs.get("id")]
         self.registered.append({"func": func, **kwargs})
 
     def start(self) -> None:
@@ -221,6 +225,37 @@ def test_describe_reports_state(database: Database) -> None:
 
     service.start()
     assert service.describe()["running"] is True
+
+
+# ---------------------------------------------------------------------------
+# 改间隔后热重建
+# ---------------------------------------------------------------------------
+
+
+def test_reschedule_before_start_only_reports_the_plan(database: Database) -> None:
+    service, _, fake = make_service(database, schedule={"enabled": True, "forensics_minutes": 7})
+
+    jobs = service.reschedule()
+
+    assert fake.registered == []
+    assert all(item["scheduled"] is False for item in jobs)
+    assert any(item["interval_minutes"] == 7 for item in jobs)
+
+
+def test_reschedule_rebuilds_intervals_in_place(database: Database) -> None:
+    service, _, fake = make_service(database)
+    service.start()
+    assert len(fake.registered) == len(JOB_INTERVALS)
+
+    service._settings.schedule.forensics_minutes = 9
+    jobs = service.reschedule()
+
+    # 同 id 就地替换：注册数量不变，不会重复执行
+    assert len(fake.registered) == len(JOB_INTERVALS)
+    assert {item["id"] for item in fake.registered} == {kind.value for kind, _ in JOB_INTERVALS}
+    assert all(item["replace_existing"] is True for item in fake.registered)
+    assert all(item["max_instances"] == 1 for item in fake.registered)
+    assert any(item["interval_minutes"] == 9 for item in jobs)
 
 
 def test_job_intervals_cover_the_schedulable_kinds() -> None:

@@ -153,14 +153,32 @@ async function selectLogKind(kind: LogKind) {
   await loadLogs();
 }
 
+/** 导出当前类别的日志（后端负责投影、脱敏与审计）。 */
+function exportLogs(format: 'csv' | 'json') {
+  notice.value = '';
+  const url = `/api/v1/admin/logs/${logKind.value}/export?format=${format}&limit=1000`;
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = '';
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  const label = logTabs.find((tab) => tab.key === logKind.value)?.label ?? logKind.value;
+  notice.value = `已开始导出「${label}」（最近 1000 条，已脱敏并写入审计）`;
+}
+
 onMounted(refreshAll);
 </script>
 
 <template>
   <section class="panel">
-    <div class="row">
-      <h2 style="flex: 1 1 300px; margin: 0">命中记录与日志</h2>
-      <div style="flex: 0 0 auto">
+    <div class="page-head">
+      <div>
+        <h2>命中记录与日志</h2>
+        <p class="subtle">命中审核、处置留痕与四类日志都在这里；导出只含脱敏后的白名单列。</p>
+      </div>
+      <div class="toolbar">
         <button class="ghost" type="button" @click="refreshAll">刷新</button>
       </div>
     </div>
@@ -201,7 +219,7 @@ onMounted(refreshAll);
           <td>{{ statusLabel(finding.status) }}</td>
           <td class="muted">{{ formatTime(finding.last_seen_at) }}</td>
           <td>
-            <button class="ghost" type="button" @click="openDetail(finding)">详情</button>
+            <button class="ghost small" type="button" @click="openDetail(finding)">详情</button>
           </td>
         </tr>
         <tr v-if="findings.length === 0">
@@ -212,9 +230,12 @@ onMounted(refreshAll);
   </section>
 
   <section v-if="detail" class="panel">
-    <div class="row">
-      <h3 style="flex: 1 1 300px; margin: 0">命中详情 #{{ detail.id }}</h3>
-      <div style="flex: 0 0 auto">
+    <div class="page-head">
+      <div>
+        <h3>命中详情 #{{ detail.id }}</h3>
+        <p class="subtle">{{ detail.domain }} · 分数 {{ detail.score }}</p>
+      </div>
+      <div class="toolbar">
         <button class="primary" type="button" :disabled="busy" @click="review('confirmed')">
           确认仿冒
         </button>
@@ -281,21 +302,31 @@ onMounted(refreshAll);
   </section>
 
   <section class="panel">
-    <div class="row">
-      <h3 style="flex: 1 1 300px; margin: 0">日志</h3>
-      <div style="flex: 0 0 auto">
-        <button
-          v-for="tab in logTabs"
-          :key="tab.key"
-          class="ghost"
-          :class="{ active: logKind === tab.key }"
-          type="button"
-          @click="selectLogKind(tab.key)"
-        >
-          {{ tab.label }}
-        </button>
+    <div class="page-head">
+      <div>
+        <h3>日志</h3>
+        <p class="subtle">当前类别：{{ logTabs.find((tab) => tab.key === logKind)?.label }}</p>
+      </div>
+      <div class="toolbar">
+        <div class="segmented">
+          <button
+            v-for="tab in logTabs"
+            :key="tab.key"
+            :class="{ active: logKind === tab.key }"
+            type="button"
+            @click="selectLogKind(tab.key)"
+          >
+            {{ tab.label }}
+          </button>
+        </div>
+        <button class="ghost" type="button" @click="exportLogs('csv')">导出 CSV</button>
+        <button class="ghost" type="button" @click="exportLogs('json')">导出 JSON</button>
       </div>
     </div>
+    <p class="notice" style="margin-bottom: 12px">
+      导出只包含当前表格的脱敏列（不含任务入参、举报请求体与审计明细），
+      单次最多 1000 条；每次导出都会写入一条审计记录。
+    </p>
     <table>
       <thead>
         <tr>

@@ -7,9 +7,12 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from typing import Annotated
+
+from fastapi import APIRouter, Query
 
 from app.api.deps import AdminServiceDep, ClientKeyDep
+from app.core.errors import InputError
 from app.schemas.admin import SettingsUpdateRequest
 
 router = APIRouter(tags=["admin"])
@@ -29,3 +32,19 @@ async def update_settings(
     """批量更新：先全量校验，再统一落库与生效（不会出现半改状态）。"""
     items = admin.update_settings(payload.values, client_key=client_key)
     return {"items": items, "total": len(items)}
+
+
+@router.post("/api/v1/admin/settings/reset", summary="恢复全部可调设置")
+async def reset_settings(
+    admin: AdminServiceDep,
+    client_key: ClientKeyDep,
+    confirm: Annotated[bool, Query(description="必须显式传 true 才执行重置")] = False,
+) -> dict[str, object]:
+    """把所有可调参数恢复为部署基线（清除界面覆盖）。
+
+    破坏性动作必须二次确认；重置范围只限设置项，**不会删除**资产、名单、
+    模型供应商与日志。重置动作写 ``settings.reset`` 审计。
+    """
+    if not confirm:
+        raise InputError("恢复默认设置必须显式确认（confirm=true）")
+    return admin.reset_settings(client_key=client_key)

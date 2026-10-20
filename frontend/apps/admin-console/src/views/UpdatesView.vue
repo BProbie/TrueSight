@@ -26,9 +26,12 @@ onMounted(load);
 
 <template>
   <section class="panel">
-    <div class="row">
-      <h2 style="flex: 1 1 300px; margin: 0">版本与自检</h2>
-      <div style="flex: 0 0 auto">
+    <div class="page-head">
+      <div>
+        <h2>版本与自检</h2>
+        <p class="subtle">单机旁路部署，不联网检查更新；这里给出本地自检与升级说明。</p>
+      </div>
+      <div class="toolbar">
         <button class="ghost" type="button" @click="load">刷新</button>
       </div>
     </div>
@@ -41,6 +44,10 @@ onMounted(load);
         <div class="stat">
           <div class="value">{{ page.version }}</div>
           <div class="label">服务端版本</div>
+        </div>
+        <div class="stat">
+          <div class="value">{{ page.stage }}</div>
+          <div class="label">发布阶段</div>
         </div>
         <div class="stat">
           <div class="value">{{ page.mode }}</div>
@@ -109,6 +116,9 @@ onMounted(load);
       <h3>升级说明</h3>
       <ul>
         <li v-for="note in page.notes" :key="note" class="muted">{{ note }}</li>
+        <li v-if="page.stage === 'MVP'" class="muted">
+          当前为 MVP 阶段：功能可用，但接口与数据结构仍可能调整；正式版本从 1.0.0 起。
+        </li>
         <li class="muted">升级前建议备份：data/db 下数据库文件与 data/evidence 证据目录。</li>
       </ul>
     </section>

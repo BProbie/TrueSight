@@ -115,6 +115,8 @@ def test_public_mode_hides_admin_pages(public_client: TestClient) -> None:
     for path in ADMIN_PAGES:
         assert public_client.get(path).status_code == 404, path
     assert public_client.post("/api/v1/admin/settings/toggle").status_code == 404
+    reset = public_client.post("/api/v1/admin/settings/reset", params={"confirm": "true"})
+    assert reset.status_code == 404
 
 
 # ---------------------------------------------------------------------------
@@ -219,6 +221,19 @@ def test_models_crud_masks_the_key(admin_client: TestClient) -> None:
     assert listed["assembly"]["loaded"] == ["siliconflow"]
     assert API_KEY not in admin_client.get("/api/v1/admin/models").text
     assert "purposes" in listed and "REPORT" in listed["purposes"]
+    # 分工说明与引导必须随页面返回，前端无需再硬编码文案
+    assert {item["key"] for item in listed["purpose_guide"]} == {
+        "VISION",
+        "SOURCE",
+        "TEXT",
+        "REPORT",
+        "GENERAL",
+    }
+    guidance = listed["guidance"]
+    assert guidance["configured"] is True
+    assert guidance["available"] is True
+    assert guidance["report_ready"] is True
+    assert "VISION" in guidance["missing_purposes"]
 
     updated = admin_client.put(
         "/api/v1/admin/models/siliconflow", json={"priority": 5, "enabled": False}
@@ -244,6 +259,15 @@ def test_models_create_rejects_conflicts(admin_client: TestClient) -> None:
 
     assert conflict.status_code == 409
     assert conflict.json()["error"]["code"] == "conflict"
+
+
+def test_models_guide_when_nothing_is_configured(admin_client: TestClient) -> None:
+    payload = admin_client.get("/api/v1/admin/models").json()
+
+    assert payload["guidance"]["configured"] is False
+    assert payload["guidance"]["steps"]
+    assert payload["guidance"]["features"]
+    assert payload["purpose_guide"]
 
 
 def test_models_reload_switches_the_registry(admin_client: TestClient) -> None:
@@ -327,6 +351,24 @@ def test_asset_rejects_invalid_value(admin_client: TestClient) -> None:
     assert response.status_code == 400
 
 
+def test_asset_delete_requires_explicit_confirmation(admin_client: TestClient) -> None:
+    asset = admin_client.post("/api/v1/admin/assets", json={"value": "example.com"}).json()
+
+    rejected = admin_client.delete(f"/api/v1/admin/assets/{asset['id']}")
+    assert rejected.status_code == 400
+    assert rejected.json()["error"]["code"] == "invalid_input"
+    assert admin_client.get("/api/v1/admin/assets").json()["total"] == 1
+
+    deleted = admin_client.delete(f"/api/v1/admin/assets/{asset['id']}", params={"confirm": "true"})
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+    assert admin_client.get("/api/v1/admin/assets").json()["total"] == 0
+    assert "asset.delete" in _audit_actions(admin_client)
+
+    missing = admin_client.delete(f"/api/v1/admin/assets/{asset['id']}", params={"confirm": "true"})
+    assert missing.status_code == 404
+
+
 def test_list_entry_crud(admin_client: TestClient) -> None:
     created = admin_client.post(
         "/api/v1/admin/lists",
@@ -346,6 +388,13 @@ def test_list_entry_crud(admin_client: TestClient) -> None:
 
     updated = admin_client.put(f"/api/v1/admin/lists/{entry['id']}", json={"enabled": False})
     assert updated.json()["enabled"] is False
+
+    renamed = admin_client.put(
+        f"/api/v1/admin/lists/{entry['id']}", json={"value": "Evil2.Test", "reason": "改名"}
+    )
+    assert renamed.status_code == 200
+    assert renamed.json()["value"] == "evil2.test"
+    assert renamed.json()["reason"] == "改名"
 
     assert admin_client.delete(f"/api/v1/admin/lists/{entry['id']}").json()["deleted"] is True
     assert admin_client.delete(f"/api/v1/admin/lists/{entry['id']}").status_code == 404
@@ -381,6 +430,35 @@ def test_settings_reject_non_whitelisted_keys(admin_client: TestClient) -> None:
 def test_settings_reject_out_of_range_values(admin_client: TestClient) -> None:
     response = admin_client.put("/api/v1/admin/settings", json={"values": {"protection_level": 9}})
     assert response.status_code == 400
+
+
+def test_settings_reset_requires_confirmation_and_restores_defaults(
+    admin_client: TestClient,
+) -> None:
+    admin_client.post("/api/v1/admin/assets", json={"value": "example.com"})
+    admin_client.put(
+        "/api/v1/admin/settings",
+        json={"values": {"protection_level": 4, "schedule.enabled": True}},
+    )
+    settings = _context(admin_client).settings
+    assert settings.protection_level == 4
+
+    rejected = admin_client.post("/api/v1/admin/settings/reset")
+    assert rejected.status_code == 400
+    assert rejected.json()["error"]["code"] == "invalid_input"
+    assert settings.protection_level == 4  # 未确认时一个字节都不改
+
+    response = admin_client.post("/api/v1/admin/settings/reset", params={"confirm": "true"})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["reset"] == body["total"] == 26
+    assert settings.protection_level == 2
+    assert settings.schedule.enabled is False
+    assert all(item["source"] == "default" for item in body["items"])
+    # 只重置参数：资产等业务数据必须原样保留
+    assert admin_client.get("/api/v1/admin/assets").json()["total"] == 1
+    assert "settings.reset" in _audit_actions(admin_client)
 
 
 # ---------------------------------------------------------------------------
@@ -494,10 +572,70 @@ def test_logs_reject_unknown_kind(admin_client: TestClient) -> None:
     assert response.json()["error"]["code"] == "invalid_input"
 
 
+def test_logs_export_csv_is_attachment_and_projected(admin_client: TestClient) -> None:
+    # 任务入参里埋一个标记：导出必须看不到它
+    admin_client.post(
+        "/api/v1/admin/tasks/run",
+        json={
+            "kind": "forensics",
+            "payload": {"secret": "PAYLOAD_MARK"},
+            "target_value": "evil.test",
+        },
+    )
+
+    response = admin_client.get("/api/v1/admin/logs/tasks/export", params={"format": "csv"})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/csv")
+    assert response.headers["x-content-type-options"] == "nosniff"
+    disposition = response.headers["content-disposition"]
+    assert disposition.startswith("attachment;")
+    assert ".csv" in disposition
+    assert response.content.startswith("\ufeff".encode())  # UTF-8 BOM（Excel）
+    text = response.content.decode("utf-8-sig")
+    assert "任务" in text and "evil.test" in text
+    assert "PAYLOAD_MARK" not in text
+    assert "payload" not in text.lower()
+    assert "log.export" in _audit_actions(admin_client)
+
+
+def test_logs_export_json_only_exposes_whitelisted_columns(admin_client: TestClient) -> None:
+    admin_client.post("/api/v1/admin/assets", json={"value": "example.com"})
+
+    response = admin_client.get("/api/v1/admin/logs/audit/export", params={"format": "json"})
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/json")
+    rows = response.json()
+    assert rows
+    assert set(rows[0]) == {
+        "id",
+        "actor",
+        "action",
+        "target",
+        "ip_hash_prefix",
+        "created_at",
+    }
+    assert all("detail" not in row for row in rows)
+
+
+def test_logs_export_validates_kind_format_and_limit(admin_client: TestClient) -> None:
+    assert admin_client.get("/api/v1/admin/logs/nope/export").status_code == 400
+    invalid_format = admin_client.get("/api/v1/admin/logs/audit/export", params={"format": "xml"})
+    assert invalid_format.status_code == 400
+    over_limit = admin_client.get("/api/v1/admin/logs/audit/export", params={"limit": 10_001})
+    assert over_limit.status_code == 422
+
+
+def test_public_mode_hides_log_export(public_client: TestClient) -> None:
+    assert public_client.get("/api/v1/admin/logs/audit/export").status_code == 404
+
+
 def test_updates_reports_self_checks(admin_client: TestClient) -> None:
     payload = admin_client.get("/api/v1/admin/updates").json()
 
-    assert payload["version"]
+    assert payload["version"] == "1.0.0-MVP"
+    assert payload["stage"] == "MVP"
     assert payload["mode"] == "local"
     assert payload["checks"]
     # 证据目录由启动流程确保存在

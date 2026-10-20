@@ -7,6 +7,8 @@
  */
 import { computed, ref } from 'vue';
 
+import { applyTheme, preferredTheme, type ThemeMode } from '@truesight/shared';
+
 import DashboardView from './views/DashboardView.vue';
 import GateView from './views/GateView.vue';
 import ReportView from './views/ReportView.vue';
@@ -26,15 +28,32 @@ const active = ref<TabKey>(
 );
 
 const activeLabel = computed(() => tabs.find((tab) => tab.key === active.value)?.label ?? '');
+
+const theme = ref<ThemeMode>(preferredTheme());
+
+function setTheme(next: ThemeMode) {
+  applyTheme(next);
+  theme.value = next;
+}
 </script>
 
 <template>
   <div class="app-shell">
     <header class="app-header">
-      <h1>TrueSight / 明鉴</h1>
-      <p class="meta">
-        旁路式金融品牌仿冒防护 · 当前视图：{{ activeLabel }} · 数据仅含脱敏投影，不含原始证据
-      </p>
+      <div>
+        <h1>TrueSight / 明鉴</h1>
+        <p class="meta">
+          旁路式金融品牌仿冒防护 · 当前视图：{{ activeLabel }} · 数据仅含脱敏投影，不含原始证据
+        </p>
+      </div>
+      <div class="theme-switch" role="group" aria-label="主题选择">
+        <button type="button" :class="{ active: theme === 'light' }" @click="setTheme('light')">
+          浅色
+        </button>
+        <button type="button" :class="{ active: theme === 'dark' }" @click="setTheme('dark')">
+          深色
+        </button>
+      </div>
     </header>
 
     <nav class="tabs">

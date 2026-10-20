@@ -64,6 +64,7 @@ class ProviderCreateRequest(_Request):
     )
     enabled: bool = True
     priority: int = Field(default=0, ge=-100, le=100, description="路由优先级，越大越优先")
+    notes: str = Field(default="", max_length=2000, description="备注（可选）")
 
 
 class ProviderUpdateRequest(_Request):
@@ -83,7 +84,7 @@ class ProviderUpdateRequest(_Request):
 
 
 class AssetCreateRequest(_Request):
-    """新增受保护资产（自动进入白名单，且不可删除）。"""
+    """新增受保护资产（自动进入白名单）。"""
 
     value: str = Field(min_length=1, max_length=512, description="域名或 URL")
     kind: AssetKind = AssetKind.DOMAIN
@@ -114,6 +115,7 @@ class ListEntryCreateRequest(_Request):
 class ListEntryUpdateRequest(_Request):
     """更新名单条目。"""
 
+    value: str | None = Field(default=None, min_length=1, max_length=512)
     enabled: bool | None = None
     reason: str | None = Field(default=None, max_length=255)
     expires_at: datetime | None = None

@@ -7,7 +7,11 @@
 
 import { createApp } from 'vue';
 
+import { initTheme } from '@truesight/shared';
+
 import App from './App.vue';
 import '../../../packages/shared/styles.css';
 
+// 先应用主题再挂载，避免页面先闪一下默认配色。
+initTheme();
 createApp(App).mount('#app');

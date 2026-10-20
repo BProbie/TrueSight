@@ -31,13 +31,15 @@ const maxRisk = computed(() => Math.max(1, ...Object.values(props.overview?.by_r
 
   <template v-else>
     <section class="panel">
-      <div class="row">
-        <p class="muted" style="flex: 1 1 320px; margin: 0">
-          统计时间：{{ formatTime(overview.generated_at) }} · 最近一条命中：{{
-            formatTime(overview.last_finding_at)
-          }}
-        </p>
-        <div style="flex: 0 0 auto">
+      <div class="page-head">
+        <div>
+          <h2>运行概览</h2>
+          <p class="subtle">
+            统计时间 {{ formatTime(overview.generated_at) }} · 最近一条命中
+            {{ formatTime(overview.last_finding_at) }}
+          </p>
+        </div>
+        <div class="toolbar">
           <button class="ghost" type="button" @click="$emit('refresh')">刷新</button>
         </div>
       </div>

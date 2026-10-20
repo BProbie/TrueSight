@@ -4,9 +4,11 @@
  *
  * 开关变更会写审计记录；周期任务开关还会联动启停调度器（后端保证）。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 
 import { ApiError, api, formatTime, type ServiceState, type TaskOutcomeView } from '@truesight/shared';
+
+import { navigate } from '../nav';
 
 const state = ref<ServiceState | null>(null);
 const error = ref('');
@@ -28,7 +30,32 @@ const taskOptions = [
   { value: 'forensics', label: '取证补齐' },
   { value: 'abuse_report', label: '举报留痕（仅已确认命中）' },
 ];
-const selectedTask = ref(taskOptions[0].value);
+const taskLabels: Record<string, string> = Object.fromEntries(
+  taskOptions.map((option) => [option.value, option.label]),
+);
+
+/** 记住上一次选择的任务类型：刷新页面后不该回到第一个选项。 */
+const TASK_MEMORY_KEY = 'truesight.admin.lastTaskKind';
+
+function rememberedTask(): string {
+  try {
+    const saved = globalThis.localStorage?.getItem(TASK_MEMORY_KEY);
+    if (saved && taskOptions.some((option) => option.value === saved)) return saved;
+  } catch {
+    // 隐私模式下 localStorage 可能不可用：退回默认值即可，不影响功能。
+  }
+  return taskOptions[0].value;
+}
+
+const selectedTask = ref(rememberedTask());
+
+watch(selectedTask, (value) => {
+  try {
+    globalThis.localStorage?.setItem(TASK_MEMORY_KEY, value);
+  } catch {
+    // 存不住记忆不是错误，安静降级。
+  }
+});
 
 const healthClass = computed(() => (value: string) =>
   value === 'available' ? 'ok' : value === 'degraded' ? 'warn' : 'bad',
@@ -96,9 +123,12 @@ onMounted(load);
 
 <template>
   <section class="panel">
-    <div class="row">
-      <h2 style="flex: 1 1 300px; margin: 0">服务与能力</h2>
-      <div style="flex: 0 0 auto">
+    <div class="page-head">
+      <div>
+        <h2>服务与能力</h2>
+        <p class="subtle">功能开关、周期任务、能力健康与 AI 可用性集中在这里。</p>
+      </div>
+      <div class="toolbar">
         <button class="ghost" type="button" @click="load">刷新</button>
       </div>
     </div>
@@ -109,40 +139,69 @@ onMounted(load);
   <template v-if="state">
     <section class="panel">
       <h3>功能开关</h3>
-      <table>
-        <thead>
-          <tr>
-            <th>功能</th>
-            <th>状态</th>
-            <th>操作</th>
-          </tr>
-        </thead>
-        <tbody>
-          <tr v-for="(enabled, key) in state.features" :key="key">
-            <td>{{ featureLabels[String(key)] ?? key }}</td>
-            <td>
-              <span class="badge" :class="enabled ? 'ok' : 'muted'">
-                {{ enabled ? '已启用' : '已关闭' }}
-              </span>
-            </td>
-            <td>
-              <button class="ghost" type="button" :disabled="busy" @click="toggle(String(key), !enabled)">
-                {{ enabled ? '关闭' : '开启' }}
-              </button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      <p class="notice">
+      <div class="switch-grid">
+        <div v-for="(enabled, key) in state.features" :key="key" class="switch-card">
+          <div>
+            <strong>{{ featureLabels[String(key)] ?? key }}</strong>
+            <small>{{ key }}</small>
+          </div>
+          <button
+            class="toggle"
+            :class="{ on: enabled }"
+            type="button"
+            :disabled="busy"
+            :aria-pressed="enabled"
+            :title="enabled ? '点击关闭' : '点击开启'"
+            @click="toggle(String(key), !enabled)"
+          />
+        </div>
+      </div>
+      <p class="notice" style="margin-top: 14px">
         关闭接口会返回明确的「功能未启用」（403），而不是难以排查的 404。
       </p>
     </section>
 
     <section class="panel">
+      <h3>AI 模型</h3>
+      <template v-if="state.services.llm.available">
+        <p class="muted">
+          已装载 {{ state.services.llm.enabled }} 个供应商，报告生成
+          {{ state.services.llm.report_ready ? '可用' : '尚未覆盖（回落规则模板）' }}。
+        </p>
+        <p v-if="state.services.llm.missing_purposes.length" class="notice">
+          缺少分工：{{ state.services.llm.missing_purposes.join('、') }}。
+          <button class="ghost" type="button" @click="navigate('models')">去补充分工</button>
+        </p>
+      </template>
+      <template v-else>
+        <p class="warn">
+          {{
+            state.services.llm.providers === 0
+              ? '尚未配置 AI 供应商：报告将回落规则模板，视觉、源码与文本研判会被明确跳过。'
+              : '已配置供应商但没有一个装载成功：请检查启用状态、密钥与分工模型。'
+          }}
+        </p>
+        <ul>
+          <li v-for="message in state.services.llm.degradation" :key="message" class="muted">
+            {{ message }}
+          </li>
+        </ul>
+        <button class="primary" type="button" @click="navigate('models')">去配置 AI</button>
+      </template>
+    </section>
+
+    <section class="panel">
       <h3>周期任务</h3>
       <p class="muted">
-        调度器状态：{{ state.services.scheduler.running ? '运行中' : '未启动' }} ·
-        默认关闭，开启后才会真实发起外部扫描。
+        调度器状态：
+        <span class="badge" :class="state.services.scheduler.running ? 'ok' : 'muted'">
+          {{ state.services.scheduler.running ? '运行中' : '未启动' }}
+        </span>
+        · 默认关闭，开启后才会真实发起外部扫描。
+      </p>
+      <p class="notice">
+        各任务的间隔可在「设置 → 周期任务」中调整；保存后调度器会立即按新间隔重建。
+        <button class="ghost small" type="button" @click="navigate('settings')">去调整间隔</button>
       </p>
       <table>
         <thead>
@@ -155,14 +214,21 @@ onMounted(load);
         </thead>
         <tbody>
           <tr v-for="job in state.services.scheduler.jobs ?? []" :key="job.id">
-            <td>{{ job.kind }}</td>
+            <td>
+              {{ taskLabels[job.kind] ?? job.kind }}
+              <div class="muted">{{ job.kind }}</div>
+            </td>
             <td>{{ job.interval_minutes ?? '—' }}</td>
-            <td>{{ formatTime(job.next_run_at) }}</td>
-            <td>{{ job.scheduled ? '是' : '否' }}</td>
+            <td class="muted">{{ formatTime(job.next_run_at) }}</td>
+            <td>
+              <span class="badge" :class="job.scheduled ? 'ok' : 'muted'">
+                {{ job.scheduled ? '已排期' : '未排期' }}
+              </span>
+            </td>
           </tr>
         </tbody>
       </table>
-      <div class="row" style="margin-top: 10px">
+      <div class="toolbar" style="margin-top: 14px">
         <button class="primary" type="button" :disabled="busy" @click="toggleSchedule(true)">
           启动调度器
         </button>
@@ -187,7 +253,9 @@ onMounted(load);
         <tbody>
           <tr v-for="item in state.capabilities" :key="item.capability">
             <td>{{ item.capability }}</td>
-            <td :class="healthClass(item.state)">{{ item.state }}</td>
+            <td>
+              <span class="badge" :class="healthClass(item.state)">{{ item.state }}</span>
+            </td>
             <td class="muted">{{ item.reason || '—' }}</td>
             <td>{{ item.failures }}</td>
             <td>{{ item.manual ? '已手动设置' : '—' }}</td>
@@ -198,16 +266,16 @@ onMounted(load);
 
     <section class="panel">
       <h3>立即执行一次任务</h3>
-      <div class="row">
+      <div class="form-grid">
         <label>
-          <span>任务类型</span>
+          <span>任务类型（会记住上次选择）</span>
           <select v-model="selectedTask">
             <option v-for="option in taskOptions" :key="option.value" :value="option.value">
               {{ option.label }}
             </option>
           </select>
         </label>
-        <div style="flex: 0 0 auto">
+        <div class="form-actions">
           <button class="primary" type="button" :disabled="busy" @click="runTask">
             {{ busy ? '执行中…' : '执行' }}
           </button>

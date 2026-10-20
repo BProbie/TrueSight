@@ -5,6 +5,8 @@
 * 举报投稿只展示 ``submitter_hash`` 的前缀，绝不回显可反推举报人的信息；
 * 审计记录只展示客户端标识哈希前缀，不落明文 IP；
 * 命中列表默认不搬运研判报告正文（详情接口才返回）。
+* 导出只包含白名单列（不含任务入参、举报请求体、审计明细等原始输入），
+  每次导出写一条 ``log.export`` 审计，单次最多 10000 行。
 
 前端注意：详情接口返回的 ``report_markdown`` 含模型生成的文本，必须按
 **受控 Markdown 或纯文本**渲染，禁止直接注入 HTML。
@@ -14,11 +16,12 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Response
 
 from app.api.deps import AdminServiceDep, ClientKeyDep
 from app.db.enums import FindingStatus
 from app.schemas.admin import DispositionRequest, FindingReviewRequest
+from app.services.log_export import DEFAULT_EXPORT_ROWS, MAX_EXPORT_ROWS
 
 router = APIRouter(tags=["admin"])
 
@@ -35,6 +38,34 @@ async def logs(
     """按类别返回只读日志记录。"""
     items = admin.logs(kind=kind, limit=limit)
     return {"kind": kind, "items": items, "total": len(items), "kinds": list(LOG_KINDS)}
+
+
+@router.get("/api/v1/admin/logs/{kind}/export", summary="导出日志（CSV / JSON）")
+async def export_logs(
+    kind: str,
+    admin: AdminServiceDep,
+    client_key: ClientKeyDep,
+    fmt: Annotated[str, Query(alias="format", description="导出格式：csv / json")] = "csv",
+    limit: Annotated[
+        int, Query(ge=1, le=MAX_EXPORT_ROWS, description="导出条数（默认 1000，最多 10000）")
+    ] = DEFAULT_EXPORT_ROWS,
+) -> Response:
+    """下载日志导出文件。
+
+    安全设计：仅白名单列、行数有上限、导出动作写审计；响应带
+    ``Content-Disposition: attachment`` 与 ``nosniff``，避免被浏览器当作页面渲染。
+    """
+    outcome = admin.export_logs(kind=kind, fmt=fmt, limit=limit, client_key=client_key)
+    headers = {
+        "Content-Disposition": f'attachment; filename="{outcome["filename"]}"',
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+        # 即使被浏览器打开，也不允许执行任何脚本或加载资源。
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+    }
+    return Response(
+        content=outcome["content"], media_type=str(outcome["media_type"]), headers=headers
+    )
 
 
 @router.get("/api/v1/admin/findings", summary="命中记录列表")

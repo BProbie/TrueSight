@@ -29,6 +29,7 @@ from app.db.enums import (
     ListType,
     RiskLevel,
     TaskKind,
+    TaskStatus,
 )
 from app.db.models import (
     AbuseReportRecord,
@@ -49,8 +50,10 @@ from app.services.admin import (
     ACTION_FINDING_DISPOSE,
     ACTION_FINDING_REVIEW,
     ACTION_LIST_CREATE,
+    ACTION_LOG_EXPORT,
     ACTION_PROVIDER_CREATE,
     ACTION_SERVICE_TOGGLE,
+    ACTION_SETTINGS_RESET,
     PURPOSE_NAMES,
     AdminService,
 )
@@ -76,17 +79,27 @@ class StubScheduler:
         self.available = available
         self.started = 0
         self.shutdown_calls = 0
+        self.rescheduled = 0
         self.ran: list[TaskKind] = []
 
+    @property
+    def running(self) -> bool:
+        return self.started > 0 and self.shutdown_calls == 0
+
     def describe(self) -> dict[str, Any]:
-        return {"enabled": True, "running": self.started > 0, "jobs": []}
+        return {"enabled": True, "running": self.running, "jobs": []}
 
     def start(self) -> bool:
         self.started += 1
+        self.shutdown_calls = 0
         return True
 
     def shutdown(self) -> None:
         self.shutdown_calls += 1
+
+    def reschedule(self) -> list[dict[str, Any]]:
+        self.rescheduled += 1
+        return []
 
     async def run_now(
         self, kind: TaskKind, *, payload: dict[str, Any] | None = None, target_value: str = ""
@@ -206,7 +219,14 @@ def test_service_state_lists_capabilities_and_warnings(database: Database) -> No
     assert state["features"]["goto_enabled"] is True
     assert state["capabilities"]
     assert {"capability", "state", "reason"} <= set(state["capabilities"][0])
-    assert state["services"]["llm"] == {"providers": 0, "enabled": 0}
+    llm = state["services"]["llm"]
+    assert llm["providers"] == 0
+    assert llm["enabled"] == 0
+    # 没配模型时必须明确告知「哪些能力会降级」，而不是只回一个 0
+    assert llm["available"] is False
+    assert llm["report_ready"] is False
+    assert set(llm["missing_purposes"]) == {"VISION", "SOURCE", "TEXT", "REPORT"}
+    assert llm["degradation"]
     assert isinstance(state["warnings"], list)
 
 
@@ -336,9 +356,90 @@ async def test_providers_reports_unreadable_ciphertext(database: Database) -> No
     assert API_KEY not in str(payload)
 
 
+async def test_providers_explain_every_purpose(database: Database) -> None:
+    payload = await make_admin(database).providers()
+
+    guide = {item["key"]: item for item in payload["purpose_guide"]}
+    assert set(guide) == {"VISION", "SOURCE", "TEXT", "REPORT", "GENERAL"}
+    # 说明必须解释「做什么」，而不是只给一个英文缩写
+    assert "报告" in guide["REPORT"]["description"]
+    assert "兜底" in guide["GENERAL"]["description"]
+    assert guide["VISION"]["recommended"] is True
+
+
+async def test_providers_guide_the_user_when_no_ai_is_configured(database: Database) -> None:
+    guidance = (await make_admin(database).providers())["guidance"]
+
+    assert guidance["configured"] is False
+    assert guidance["available"] is False
+    assert guidance["report_ready"] is False
+    assert guidance["steps"]
+    assert {item["key"] for item in guidance["features"]} == {
+        "report",
+        "vision",
+        "source",
+        "text",
+    }
+    assert set(guidance["missing_purposes"]) == {"VISION", "SOURCE", "TEXT", "REPORT"}
+
+
+async def test_providers_report_the_purposes_that_are_still_missing(
+    database: Database,
+) -> None:
+    admin = make_admin(database)
+    admin.create_provider(
+        name="siliconflow",
+        base_url="https://api.siliconflow.cn/v1",
+        api_key=API_KEY,
+        purpose_models={"REPORT": "Qwen/Qwen2.5-7B-Instruct"},
+    )
+
+    guidance = (await admin.providers())["guidance"]
+
+    assert guidance["configured"] is True
+    assert guidance["available"] is True
+    assert guidance["report_ready"] is True
+    assert set(guidance["missing_purposes"]) == {"VISION", "SOURCE", "TEXT"}
+    assert guidance["fallbacks"]
+    assert "补上" in guidance["steps"][0]
+
+
+async def test_providers_treat_general_as_a_fallback_for_every_purpose(
+    database: Database,
+) -> None:
+    admin = make_admin(database)
+    admin.create_provider(
+        name="siliconflow",
+        base_url="https://api.siliconflow.cn/v1",
+        api_key=API_KEY,
+        purpose_models={"GENERAL": "Qwen/Qwen2.5-7B-Instruct"},
+    )
+
+    guidance = (await admin.providers())["guidance"]
+
+    assert guidance["missing_purposes"] == []
+    assert guidance["report_ready"] is True
+
+
+def test_service_status_uses_the_same_availability_rule(database: Database) -> None:
+    """服务页的 AI 状态与模型页的装载口径必须一致，否则用户会看到两套结论。"""
+    admin = make_admin(database)
+    admin.create_provider(
+        name="siliconflow",
+        base_url="https://api.siliconflow.cn/v1",
+        api_key=API_KEY,
+        purpose_models={"REPORT": "m"},
+    )
+
+    llm = admin.service_state()["services"]["llm"]
+
+    assert llm["available"] is True
+    assert llm["report_ready"] is True
+    assert set(llm["missing_purposes"]) == {"VISION", "SOURCE", "TEXT"}
+
+
 def test_create_and_delete_provider(database: Database) -> None:
     admin = make_admin(database)
-
     created = admin.create_provider(
         name="siliconflow",
         base_url="https://api.siliconflow.cn/v1",
@@ -462,6 +563,42 @@ def test_add_asset_validates_the_value(database: Database) -> None:
         admin.add_asset(value="   ")
 
 
+def test_delete_asset_removes_whitelist_identity_and_audits_a_snapshot(
+    database: Database,
+) -> None:
+    settings = make_settings()
+    lists = ListRepository(database)
+    admin = AdminService(
+        settings=settings,
+        database=database,
+        security=SecurityServices.from_settings(settings),
+        lists=lists,
+        recorder=FindingRecorder(database),
+        capability_registry=CapabilityRegistry(),
+        settings_store=SettingsStore(settings=settings, database=database),
+    )
+    created = admin.add_asset(value="example.com", label="示例品牌", brand_keywords=["投资"])
+
+    result = admin.delete_asset(created["id"], client_key="client-1")
+
+    assert result == {"id": created["id"], "value": "example.com", "deleted": True}
+    assert admin.assets() == []
+    # 删除后立即不再是白名单成员（缓存被主动失效）
+    assert lists.snapshot(force_refresh=True).is_protected("example.com") is False
+    # 审计保留删除前快照，误删后能据此重建
+    audit = _audit_rows(database)[-1]
+    assert audit.action == "asset.delete"
+    assert audit.detail == {
+        "kind": AssetKind.DOMAIN.value,
+        "value": "example.com",
+        "label": "示例品牌",
+        "brand_keywords": ["投资"],
+    }
+
+    with pytest.raises(NotFoundError):
+        admin.delete_asset(created["id"])
+
+
 def test_list_entry_lifecycle(database: Database) -> None:
     admin = make_admin(database)
 
@@ -504,6 +641,30 @@ def test_add_list_entry_validates_the_value(database: Database) -> None:
     admin = make_admin(database)
     with pytest.raises(InputError):
         admin.add_list_entry(list_type=ListType.WHITELIST, kind=ListEntryKind.DOMAIN, value=" ")
+
+
+def test_update_list_entry_can_change_the_value(database: Database) -> None:
+    admin = make_admin(database)
+    created = admin.add_list_entry(
+        list_type=ListType.BLACKLIST, kind=ListEntryKind.DOMAIN, value="evil.test"
+    )
+    other = admin.add_list_entry(
+        list_type=ListType.BLACKLIST, kind=ListEntryKind.DOMAIN, value="third.test"
+    )
+
+    updated = admin.update_list_entry(created["id"], value="Evil2.Test")
+
+    assert updated["value"] == "evil2.test"
+    assert updated["list_type"] == ListType.BLACKLIST.value
+    assert _audit_rows(database)[-1].action == "list.update"
+
+    # 改成同类别里已存在的值 → 冲突，而不是写出一条重复条目
+    with pytest.raises(ConflictError):
+        admin.update_list_entry(other["id"], value="evil2.test")
+
+    # 空白值不允许
+    with pytest.raises(InputError):
+        admin.update_list_entry(other["id"], value="   ")
 
 
 def test_asset_view_exposes_every_field(database: Database) -> None:
@@ -563,6 +724,70 @@ def test_settings_update_can_start_the_scheduler(database: Database) -> None:
 
     assert scheduler.started == 1
     assert any(item["key"] == "schedule.note" for item in payload)
+
+
+def test_settings_update_reschedules_a_running_scheduler(database: Database) -> None:
+    scheduler = StubScheduler()
+    admin = make_admin(database, scheduler=scheduler)
+    admin.set_feature("schedule_enabled", True)
+
+    payload = admin.update_settings({"schedule.forensics_minutes": 15})
+
+    assert scheduler.rescheduled == 1
+    assert admin._settings.schedule.forensics_minutes == 15
+    note = next(item for item in payload if item["key"] == "schedule.note")
+    assert "重建" in note["value"]
+
+
+def test_settings_update_reports_new_interval_before_the_scheduler_starts(
+    database: Database,
+) -> None:
+    scheduler = StubScheduler()
+    admin = make_admin(database, scheduler=scheduler)
+
+    payload = admin.update_settings({"schedule.forensics_minutes": 15})
+
+    assert scheduler.rescheduled == 0
+    note = next(item for item in payload if item["key"] == "schedule.note")
+    assert "下次启动" in note["value"]
+
+
+def test_settings_save_all_still_rebuilds_the_running_scheduler(database: Database) -> None:
+    """设置页「保存全部」会一起提交 schedule.enabled，间隔变更不能被它吞掉。"""
+    scheduler = StubScheduler()
+    admin = make_admin(database, scheduler=scheduler)
+    admin.set_feature("schedule_enabled", True)
+
+    payload = admin.update_settings({"schedule.enabled": True, "schedule.forensics_minutes": 15})
+
+    assert scheduler.rescheduled == 1
+    note = next(item for item in payload if item["key"] == "schedule.note")
+    assert "重建" in note["value"]
+
+
+def test_reset_settings_restores_defaults_and_stops_the_scheduler(
+    database: Database,
+) -> None:
+    scheduler = StubScheduler()
+    admin = make_admin(database, scheduler=scheduler)
+    admin.add_asset(value="example.com")
+    admin.set_feature("schedule_enabled", True)
+    admin.update_settings({"protection_level": 4, "schedule.forensics_minutes": 15})
+
+    payload = admin.reset_settings(client_key="client-1")
+
+    assert payload["reset"] == payload["total"] == len(admin.settings_view())
+    assert admin._settings.protection_level == 2
+    assert admin._settings.schedule.forensics_minutes == 60
+    assert admin._settings.schedule.enabled is False
+    assert scheduler.shutdown_calls == 1
+    assert "停止" in payload["scheduler_note"]
+    assert all(item["source"] == "default" for item in payload["items"])
+    # 只重置参数：业务数据（资产）不能被顺手清掉
+    assert admin.assets()[0]["value"] == "example.com"
+    audit = _audit_rows(database)[-1]
+    assert audit.action == ACTION_SETTINGS_RESET
+    assert audit.detail["count"] == payload["reset"]
 
 
 # ---------------------------------------------------------------------------
@@ -712,6 +937,59 @@ def test_logs_reject_unknown_kind(database: Database) -> None:
         make_admin(database).logs(kind="whatever")
 
 
+def test_export_logs_projects_away_raw_input_and_audits(database: Database) -> None:
+    """导出不是「原样下载」：原始入参绝不出现，且导出动作本身要留审计。"""
+    admin = make_admin(database)
+    with database.session_scope() as session:
+        session.add(
+            TaskRecord(
+                kind=TaskKind.FORENSICS,
+                status=TaskStatus.SUCCEEDED,
+                target_value="evil.test",
+                executed_capabilities=["crawler"],
+                payload={"secret": "PAYLOAD_MARK"},
+            )
+        )
+        session.add(
+            AuditLogRecord(
+                actor="local-admin",
+                action="settings.update",
+                target="=cmd|' /C calc'!A0",
+                detail={"secret": "DETAIL_MARK"},
+                ip_hash="a" * 64,
+            )
+        )
+
+    tasks = admin.export_logs(kind="tasks", fmt="csv", client_key="c1")
+
+    assert tasks["rows"] == 1
+    assert tasks["filename"].startswith("truesight-tasks-")
+    assert tasks["media_type"].startswith("text/csv")
+    assert "evil.test" in tasks["content"]
+    assert "PAYLOAD_MARK" not in tasks["content"]
+
+    audit = admin.export_logs(kind="audit", fmt="csv")
+    # 公式注入被中和，审计明细不外泄
+    assert "\"'=cmd" in audit["content"]
+    assert "DETAIL_MARK" not in audit["content"]
+
+    actions = [row.action for row in _audit_rows(database)]
+    assert actions.count(ACTION_LOG_EXPORT) == 2
+    last = _audit_rows(database)[-1]
+    assert last.target == "audit"
+    assert last.detail["format"] == "csv"
+    assert last.detail["rows"] >= 1
+
+
+def test_export_logs_rejects_unknown_kind_or_format(database: Database) -> None:
+    admin = make_admin(database)
+
+    with pytest.raises(InputError):
+        admin.export_logs(kind="whatever")
+    with pytest.raises(InputError):
+        admin.export_logs(kind="tasks", fmt="xml")
+
+
 def test_task_view_exposes_steps(database: Database) -> None:
     with database.session_scope() as session:
         session.add(
@@ -755,6 +1033,7 @@ def test_updates_page_reports_environment(database: Database) -> None:
     payload = admin.updates()
 
     assert payload["version"]
+    assert payload["stage"] == "MVP"
     assert payload["mode"] == "local"
     assert payload["database"]["rows"]["findings"] == 1
     assert payload["database"]["url_scheme"] == "sqlite+pysqlite"

@@ -41,8 +41,8 @@ export class ApiClient {
     return this.request<T>('PUT', path, body);
   }
 
-  async del<T>(path: string): Promise<T> {
-    return this.request<T>('DELETE', path);
+  async del<T>(path: string, params?: Record<string, string | number | undefined>): Promise<T> {
+    return this.request<T>('DELETE', path, undefined, params);
   }
 
   private async request<T>(

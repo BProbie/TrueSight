@@ -82,6 +82,20 @@ def test_web_client_is_mounted_at_the_root(bare_app: FastAPI, tmp_path: Path) ->
         assert client.get("/assets/app.js").status_code == 200
 
 
+def test_frontend_html_is_no_cache_and_assets_are_immutable(
+    bare_app: FastAPI, tmp_path: Path
+) -> None:
+    """升级后浏览器不得继续吃旧入口；带指纹的资源才允许长缓存。"""
+    build_dist(tmp_path, "web-client", WEB_INDEX)
+    mount_frontends(bare_app, make_settings(tmp_path))
+
+    with TestClient(bare_app) as client:
+        for path in ("/", "/gate", "/report"):
+            assert client.get(path).headers["cache-control"] == "no-cache", path
+        asset = client.get("/assets/app.js")
+        assert "immutable" in asset.headers["cache-control"]
+
+
 def test_admin_console_is_mounted_only_in_local_mode(tmp_path: Path) -> None:
     build_dist(tmp_path, "admin-console", ADMIN_INDEX)
 

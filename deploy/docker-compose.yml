@@ -19,7 +19,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
-    image: truesight:0.1.0
+    image: truesight:1.0.0
     container_name: truesight-local
     restart: unless-stopped
     environment:
@@ -48,7 +48,7 @@ services:
   # 公网端：只读脱敏（中转 + 看板 + 举报受理），不落原始证据
   # ---------------------------------------------------------------------------
   truesight-public:
-    image: truesight:0.1.0
+    image: truesight:1.0.0
     container_name: truesight-public
     restart: unless-stopped
     depends_on:

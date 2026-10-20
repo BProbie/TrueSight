@@ -54,7 +54,21 @@ def test_whitelist_covers_the_documented_switches() -> None:
         "goto.decision_timeout_ms",
         "goto.human_verify_from_level",
         "crawler.respect_robots",
+        "crawler.timeout_seconds",
         "schedule.enabled",
+        "schedule.typosquat_scan_minutes",
+        "schedule.new_domain_watch_minutes",
+        "schedule.content_check_minutes",
+        "schedule.forensics_minutes",
+        "schedule.abuse_report_minutes",
+        "schedule.task_timeout_seconds",
+        "schedule.max_probe_per_scan",
+        "schedule.max_findings_per_run",
+        "schedule.max_assessments_per_run",
+        "abuse.rate_per_minute",
+        "abuse.burst",
+        "abuse.suspicious_delay_ms_min",
+        "abuse.suspicious_delay_ms_max",
     } <= keys
     # 每个键的路径必须真的能在设置对象上解析出来
     settings = make_settings()
@@ -101,6 +115,47 @@ def test_timeout_bounds_are_enforced(store: SettingsStore) -> None:
         store.apply({"goto.decision_timeout_ms": 10})
     with pytest.raises(InputError):
         store.apply({"goto.decision_timeout_ms": 60_000})
+
+
+def test_float_setting_accepts_decimal_and_rounds(store: SettingsStore) -> None:
+    view = store.apply({"crawler.timeout_seconds": "12.346"})[0]
+
+    assert view.kind == "float"
+    assert view.value == 12.35  # 两位小数，避免浮点噪声写进库
+    assert store.settings.crawler.timeout_seconds == 12.35
+    # 重启生效的参数必须在视图里明确标注
+    assert view.restart_required is True
+
+    with pytest.raises(InputError):
+        store.apply({"crawler.timeout_seconds": "abc"})
+    with pytest.raises(InputError):
+        store.apply({"crawler.timeout_seconds": 500})
+
+
+def test_delay_range_is_validated_across_fields(store: SettingsStore) -> None:
+    """只改一项时也要和另一项的当前值比较，否则分两步操作能绕过约束。"""
+    with pytest.raises(InputError):
+        store.apply({"abuse.suspicious_delay_ms_min": 900})  # 当前 max 为 600
+
+    store.apply({"abuse.suspicious_delay_ms_min": 200, "abuse.suspicious_delay_ms_max": 400})
+    assert store.settings.abuse.suspicious_delay_ms_max == 400
+
+    with pytest.raises(InputError):
+        store.apply({"abuse.suspicious_delay_ms_max": 100})  # 小于当前 min=200
+    assert store.settings.abuse.suspicious_delay_ms_max == 400
+
+
+def test_restart_required_is_marked_only_for_construction_time_settings(
+    store: SettingsStore,
+) -> None:
+    views = {view.key: view for view in store.current()}
+
+    assert views["crawler.timeout_seconds"].restart_required is True
+    assert views["abuse.rate_per_minute"].restart_required is True
+    assert views["abuse.burst"].restart_required is True
+    # 调度间隔是热重建的，不该被标成需重启
+    assert views["schedule.forensics_minutes"].restart_required is False
+    assert views["goto.decision_timeout_ms"].restart_required is False
 
 
 def test_empty_payload_is_rejected(store: SettingsStore) -> None:
@@ -185,6 +240,35 @@ def test_load_skips_unknown_and_invalid_rows(database: Database) -> None:
     assert settings.protection_level == 2
 
 
+def test_reset_restores_the_deployment_baseline(database: Database) -> None:
+    """重置要回到「启动时的 .env / 代码默认值」，而不是硬编码常量。"""
+    settings = Settings(
+        _env_file=None,
+        secret_key="unit-test-key",
+        protection_level=4,  # type: ignore[arg-type]
+    )
+    store = SettingsStore(settings=settings, database=database)
+    store.apply(
+        {
+            "protection_level": 2,
+            "schedule.forensics_minutes": 15,
+            "features.goto_enabled": False,
+        }
+    )
+    with database.session_scope() as session:
+        session.add(SettingRecord(key="not.whitelisted", value=1, scope="basic"))
+
+    views = store.reset()
+
+    assert settings.protection_level == 4  # 回到部署基线，而不是代码默认的 2
+    assert settings.schedule.forensics_minutes == 60
+    assert settings.features.goto_enabled is True
+    assert all(view.source == "default" for view in views)
+    # 白名单键的覆盖被删除；未知键原样保留，避免误删无法识别的数据
+    assert {row.key for row in _setting_rows(database)} == {"not.whitelisted"}
+    assert store.overrides() == {}
+
+
 def test_view_rejects_unknown_key(store: SettingsStore) -> None:
     with pytest.raises(InputError):
         store.view("nope")
@@ -207,8 +291,12 @@ def test_view_payload_is_serialisable(store: SettingsStore) -> None:
         "value",
         "kind",
         "scope",
+        "scope_label",
         "source",
         "note",
         "minimum",
         "maximum",
+        "unit",
+        "restart_required",
     }
+    assert entry["scope_label"] == "基础判定"

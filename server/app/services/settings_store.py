@@ -25,7 +25,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.core.config import Settings
 from app.core.errors import InputError
@@ -44,11 +44,16 @@ class SettingSpec:
     #: 在 :class:`~app.core.config.Settings` 上的字段路径。
     path: tuple[str, ...]
     label: str
-    kind: str  # "bool" | "int"
+    kind: str  # "bool" | "int" | "float"
     scope: str = "basic"
-    minimum: int | None = None
-    maximum: int | None = None
+    minimum: float | None = None
+    maximum: float | None = None
+    unit: str = ""
     note: str = ""
+    #: 是否需要重启服务才真正生效（例如底层 HTTP 客户端的超时在建连时固定）。
+    #:
+    #: 如实标注而不是假装「立即生效」：改完没效果却没人知道为什么，是最坏的体验。
+    restart_required: bool = False
 
     def read(self, settings: Settings) -> Any:
         """读取当前生效值。"""
@@ -72,20 +77,44 @@ class SettingSpec:
             raise InputError("该设置只能是布尔值", detail={"key": self.key})
 
         if isinstance(raw, bool):
-            raise InputError("该设置必须是整数", detail={"key": self.key})
-        try:
-            value = int(raw)
-        except (TypeError, ValueError) as exc:
-            raise InputError("该设置必须是整数", detail={"key": self.key}, cause=exc) from exc
+            raise InputError("该设置必须是数字", detail={"key": self.key})
+
+        if self.kind == "float":
+            try:
+                number = float(raw)
+            except (TypeError, ValueError) as exc:
+                raise InputError("该设置必须是数字", detail={"key": self.key}, cause=exc) from exc
+            # 秒级参数保留一位小数即可，避免浮点噪声写进库与界面。
+            value: Any = round(number, 2)
+        else:
+            try:
+                value = int(raw)
+            except (TypeError, ValueError) as exc:
+                raise InputError("该设置必须是整数", detail={"key": self.key}, cause=exc) from exc
+
         if self.minimum is not None and value < self.minimum:
-            raise InputError(f"{self.label}不能小于 {self.minimum}", detail={"key": self.key})
+            raise InputError(f"{self.label}不能小于 {self.minimum:g}", detail={"key": self.key})
         if self.maximum is not None and value > self.maximum:
-            raise InputError(f"{self.label}不能大于 {self.maximum}", detail={"key": self.key})
+            raise InputError(f"{self.label}不能大于 {self.maximum:g}", detail={"key": self.key})
         return value
 
 
+#: 设置分组标题（前端据此分节展示）。
+SCOPE_LABELS: dict[str, str] = {
+    "basic": "基础判定",
+    "service": "服务开关",
+    "crawler": "抓取与合规",
+    "schedule": "周期任务",
+    "abuse": "反滥用",
+}
+
 #: 允许在管理后台调整的设置白名单。
+#:
+#: 取舍原则：只暴露**改了真的会有变化**的参数。底层客户端在构造时固定的参数
+#: （例如 HTTP 连接超时）也允许改，但会标记 ``restart_required`` 并在界面提示；
+#: 数据库地址、主密钥、SSRF 策略等安全边界**永不开放**。
 MUTABLE_SETTINGS: tuple[SettingSpec, ...] = (
+    # -- 基础判定 ---------------------------------------------------------
     SettingSpec(
         key="protection_level",
         path=("protection_level",),
@@ -94,15 +123,59 @@ MUTABLE_SETTINGS: tuple[SettingSpec, ...] = (
         scope="basic",
         minimum=0,
         maximum=5,
-        note="决定 ``goto`` 的动作力度与投入的检测能力。",
+        note="决定 goto 的动作力度与投入的检测能力（0 不处理 / 2 默认性价比档 / 3 起拦截）。",
     ),
+    SettingSpec(
+        key="goto.decision_timeout_ms",
+        path=("goto", "decision_timeout_ms"),
+        label="判定时间预算",
+        kind="int",
+        scope="basic",
+        unit="毫秒",
+        minimum=50,
+        maximum=30_000,
+        note="2 级判定含 robots + 抓页 + TLS 三次往返；预算太小会让判定频繁退化为「无法判定」。",
+    ),
+    SettingSpec(
+        key="goto.max_redirect_hops",
+        path=("goto", "max_redirect_hops"),
+        label="最大跳转层数",
+        kind="int",
+        scope="basic",
+        unit="跳",
+        minimum=1,
+        maximum=10,
+        note="超过该层数即判为风险；每一跳都会重新做 SSRF 校验。",
+    ),
+    SettingSpec(
+        key="goto.ticket_ttl_seconds",
+        path=("goto", "ticket_ttl_seconds"),
+        label="续行票据有效期",
+        kind="int",
+        scope="basic",
+        unit="秒",
+        minimum=30,
+        maximum=3600,
+        note="用户确认后用于继续访问的一次性票据；越短越安全，但过短会让用户来不及点击。",
+    ),
+    SettingSpec(
+        key="goto.human_verify_from_level",
+        path=("goto", "human_verify_from_level"),
+        label="从该等级起要求人机验证",
+        kind="int",
+        scope="basic",
+        minimum=0,
+        maximum=5,
+        note="默认 3；设为 2 会让所有可疑站点都要验证，显著影响正常体验。",
+    ),
+    # -- 服务开关 ---------------------------------------------------------
     SettingSpec(
         key="features.goto_enabled",
         path=("features", "goto_enabled"),
         label="启用中转判定",
         kind="bool",
         scope="service",
-        note="关闭后 ``/api/v1/goto`` 返回明确的「功能未启用」（403）。",
+        note="关闭后 /api/v1/goto 返回明确的「功能未启用」（403）。",
     ),
     SettingSpec(
         key="features.report_enabled",
@@ -127,23 +200,14 @@ MUTABLE_SETTINGS: tuple[SettingSpec, ...] = (
         note="开启后仍默认只做演练留痕，需人工确认才真正发送。",
     ),
     SettingSpec(
-        key="goto.decision_timeout_ms",
-        path=("goto", "decision_timeout_ms"),
-        label="判定时间预算（毫秒）",
-        kind="int",
-        scope="basic",
-        minimum=50,
-        maximum=30_000,
+        key="schedule.enabled",
+        path=("schedule", "enabled"),
+        label="启用周期任务",
+        kind="bool",
+        scope="service",
+        note="开启后需启动调度器（本页保存或「服务」页开关均会联动）。",
     ),
-    SettingSpec(
-        key="goto.human_verify_from_level",
-        path=("goto", "human_verify_from_level"),
-        label="从该等级起要求人机验证",
-        kind="int",
-        scope="basic",
-        minimum=0,
-        maximum=5,
-    ),
+    # -- 抓取与合规 -------------------------------------------------------
     SettingSpec(
         key="crawler.respect_robots",
         path=("crawler", "respect_robots"),
@@ -153,12 +217,173 @@ MUTABLE_SETTINGS: tuple[SettingSpec, ...] = (
         note="关闭即停止遵守爬虫规范，仅应在本方自有资产上临时使用。",
     ),
     SettingSpec(
-        key="schedule.enabled",
-        path=("schedule", "enabled"),
-        label="启用周期任务",
-        kind="bool",
-        scope="service",
-        note="开启后需启动调度器（管理后台「服务」页可立即启停）。",
+        key="crawler.max_body_bytes",
+        path=("crawler", "max_body_bytes"),
+        label="单页体积上限",
+        kind="int",
+        scope="crawler",
+        unit="字节",
+        minimum=1024,
+        maximum=10 * 1024 * 1024,
+        note="超出部分直接截断，防止超大响应打爆内存。默认 2 MiB。",
+    ),
+    SettingSpec(
+        key="crawler.timeout_seconds",
+        path=("crawler", "timeout_seconds"),
+        label="抓取超时",
+        kind="float",
+        scope="crawler",
+        unit="秒",
+        minimum=1,
+        maximum=120,
+        note="HTTP 客户端的连接超时；修改后需重启服务才生效。",
+        restart_required=True,
+    ),
+    # -- 周期任务 ---------------------------------------------------------
+    SettingSpec(
+        key="schedule.typosquat_scan_minutes",
+        path=("schedule", "typosquat_scan_minutes"),
+        label="形近域名扫描间隔",
+        kind="int",
+        scope="schedule",
+        unit="分钟",
+        minimum=1,
+        maximum=10_080,
+        note="默认 720（12 小时）。保存后调度器会立即按新间隔重建任务。",
+    ),
+    SettingSpec(
+        key="schedule.new_domain_watch_minutes",
+        path=("schedule", "new_domain_watch_minutes"),
+        label="新注册域名监控间隔",
+        kind="int",
+        scope="schedule",
+        unit="分钟",
+        minimum=1,
+        maximum=10_080,
+        note="默认 180（3 小时）；需要配置情报源才会真正产出。",
+    ),
+    SettingSpec(
+        key="schedule.content_check_minutes",
+        path=("schedule", "content_check_minutes"),
+        label="历史命中重扫间隔",
+        kind="int",
+        scope="schedule",
+        unit="分钟",
+        minimum=1,
+        maximum=10_080,
+        note="默认 1440（每天）。重扫只升不降，不会把已确认的结论改弱。",
+    ),
+    SettingSpec(
+        key="schedule.forensics_minutes",
+        path=("schedule", "forensics_minutes"),
+        label="取证补齐间隔",
+        kind="int",
+        scope="schedule",
+        unit="分钟",
+        minimum=1,
+        maximum=10_080,
+        note="默认 60（每小时），只处理尚无证据的命中。",
+    ),
+    SettingSpec(
+        key="schedule.abuse_report_minutes",
+        path=("schedule", "abuse_report_minutes"),
+        label="举报留痕间隔",
+        kind="int",
+        scope="schedule",
+        unit="分钟",
+        minimum=1,
+        maximum=10_080,
+        note="默认 1440（每天）；仅处理人工已确认的命中，且永远只演练。",
+    ),
+    SettingSpec(
+        key="schedule.task_timeout_seconds",
+        path=("schedule", "task_timeout_seconds"),
+        label="单任务执行上限",
+        kind="int",
+        scope="schedule",
+        unit="秒",
+        minimum=5,
+        maximum=7200,
+        note="超时即中止并记为失败，避免某个任务卡死调度器。",
+    ),
+    SettingSpec(
+        key="schedule.max_probe_per_scan",
+        path=("schedule", "max_probe_per_scan"),
+        label="单轮扫描候选上限",
+        kind="int",
+        scope="schedule",
+        unit="个",
+        minimum=1,
+        maximum=1000,
+        note="形近域名空间在百万量级，必须限流；调大意味着单轮更久、请求更多。",
+    ),
+    SettingSpec(
+        key="schedule.max_findings_per_run",
+        path=("schedule", "max_findings_per_run"),
+        label="单轮落库命中上限",
+        kind="int",
+        scope="schedule",
+        unit="条",
+        minimum=1,
+        maximum=500,
+        note="超出部分下一轮继续；防止一次扫描把库与处置链压满。",
+    ),
+    SettingSpec(
+        key="schedule.max_assessments_per_run",
+        path=("schedule", "max_assessments_per_run"),
+        label="单轮重扫上限",
+        kind="int",
+        scope="schedule",
+        unit="条",
+        minimum=1,
+        maximum=1000,
+        note="历史命中重扫一次最多处理多少条。",
+    ),
+    # -- 反滥用 -----------------------------------------------------------
+    SettingSpec(
+        key="abuse.rate_per_minute",
+        path=("abuse", "rate_per_minute"),
+        label="接口限流（每分钟）",
+        kind="int",
+        scope="abuse",
+        unit="次",
+        minimum=1,
+        maximum=100_000,
+        note="按「IP + UA + 路径」派生指纹计数，不落明文 IP；修改后需重启服务才生效。",
+        restart_required=True,
+    ),
+    SettingSpec(
+        key="abuse.burst",
+        path=("abuse", "burst"),
+        label="限流突发额度",
+        kind="int",
+        scope="abuse",
+        unit="次",
+        minimum=0,
+        maximum=100_000,
+        note="令牌桶容量；修改后需重启服务才生效。",
+        restart_required=True,
+    ),
+    SettingSpec(
+        key="abuse.suspicious_delay_ms_min",
+        path=("abuse", "suspicious_delay_ms_min"),
+        label="可疑流量最小延迟",
+        kind="int",
+        scope="abuse",
+        unit="毫秒",
+        minimum=0,
+        maximum=10_000,
+    ),
+    SettingSpec(
+        key="abuse.suspicious_delay_ms_max",
+        path=("abuse", "suspicious_delay_ms_max"),
+        label="可疑流量最大延迟",
+        kind="int",
+        scope="abuse",
+        unit="毫秒",
+        minimum=0,
+        maximum=10_000,
+        note="最小值不能大于最大值；保存时会整批校验。",
     ),
 )
 
@@ -176,8 +401,10 @@ class SettingView:
     scope: str
     source: str  # "default"（进程默认值） | "override"（库内覆盖值）
     note: str = ""
-    minimum: int | None = None
-    maximum: int | None = None
+    minimum: float | None = None
+    maximum: float | None = None
+    unit: str = ""
+    restart_required: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -186,11 +413,40 @@ class SettingView:
             "value": self.value,
             "kind": self.kind,
             "scope": self.scope,
+            "scope_label": SCOPE_LABELS.get(self.scope, self.scope),
             "source": self.source,
             "note": self.note,
             "minimum": self.minimum,
             "maximum": self.maximum,
+            "unit": self.unit,
+            "restart_required": self.restart_required,
         }
+
+
+def _validate_ranges(pending: list[tuple[SettingSpec, Any]], settings: Settings) -> None:
+    """跨字段校验（单字段的范围检查已在 :meth:`SettingSpec.coerce` 里做过）。
+
+    目前只有一对：``abuse.suspicious_delay_ms_min`` 不得大于 ``..._max``。
+    只在用户**同时**改了一项时也要校验：拿另一项的当前值一起比较，
+    否则「先把 min 调到 900、再单独把 max 调到 100」这种顺序操作能绕过约束。
+    """
+    updates = {spec.key: value for spec, value in pending}
+    if not updates.keys() & {
+        "abuse.suspicious_delay_ms_min",
+        "abuse.suspicious_delay_ms_max",
+    }:
+        return
+
+    minimum = updates.get("abuse.suspicious_delay_ms_min", settings.abuse.suspicious_delay_ms_min)
+    maximum = updates.get("abuse.suspicious_delay_ms_max", settings.abuse.suspicious_delay_ms_max)
+    if minimum > maximum:
+        raise InputError(
+            "可疑流量最小延迟不能大于最大延迟",
+            detail={
+                "min": minimum,
+                "max": maximum,
+            },
+        )
 
 
 class SettingsStore:
@@ -199,6 +455,9 @@ class SettingsStore:
     def __init__(self, *, settings: Settings, database: Database) -> None:
         self._settings = settings
         self._database = database
+        # 构造时保存一份「部署基线」：之后界面覆盖只改 self._settings，
+        # 重置时从这里恢复，而不是硬编码默认值 —— .env 里显式配置的值也应被尊重。
+        self._defaults = settings.model_copy(deep=True)
 
     @property
     def settings(self) -> Settings:
@@ -247,6 +506,8 @@ class SettingsStore:
             spec = self._spec(key)
             pending.append((spec, spec.coerce(raw)))
 
+        _validate_ranges(pending, self._settings)
+
         with self._database.session_scope() as session:
             for spec, value in pending:
                 row = session.get(SettingRecord, spec.key)
@@ -269,6 +530,23 @@ class SettingsStore:
 
         overrides = self.overrides()
         return [self._view(spec, overrides.get(spec.key, None)) for spec, _ in pending]
+
+    def reset(self) -> list[SettingView]:
+        """把所有可调设置恢复为部署基线（启动时的 ``.env`` / 代码默认值）。
+
+        只清除 :data:`MUTABLE_SETTINGS` 里键的库内覆盖，不触碰资产、名单、
+        模型供应商等业务数据 —— 「重置参数」不应该变成「清空业务配置」。
+        未知键（历史遗留或未来版本写入）原样保留，避免误删无法识别的数据。
+        """
+        keys = [spec.key for spec in MUTABLE_SETTINGS]
+        with self._database.session_scope() as session:
+            session.execute(delete(SettingRecord).where(SettingRecord.key.in_(keys)))
+
+        for spec in MUTABLE_SETTINGS:
+            self._write_back(spec, spec.read(self._defaults))
+
+        log_event(logger, logging.WARNING, "全部可调设置已恢复默认", count=len(keys))
+        return self.current()
 
     def load(self) -> list[str]:
         """把库内覆盖值应用到进程设置（启动期调用）。
@@ -313,6 +591,8 @@ class SettingsStore:
             note=spec.note,
             minimum=spec.minimum,
             maximum=spec.maximum,
+            unit=spec.unit,
+            restart_required=spec.restart_required,
         )
 
     def _write_back(self, spec: SettingSpec, value: Any) -> None:
@@ -325,6 +605,7 @@ class SettingsStore:
 
 __all__ = [
     "MUTABLE_SETTINGS",
+    "SCOPE_LABELS",
     "SPECS_BY_KEY",
     "SettingSpec",
     "SettingView",

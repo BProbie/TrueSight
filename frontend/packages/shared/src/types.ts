@@ -110,12 +110,23 @@ export interface ScheduleJob {
   scheduled: boolean;
 }
 
+/** 模型层的可用性（服务页与模型页共用同一口径）。 */
+export interface LlmStatus {
+  providers: number;
+  enabled: number;
+  available: boolean;
+  report_ready: boolean;
+  covered_purposes: string[];
+  missing_purposes: string[];
+  degradation: string[];
+}
+
 export interface ServiceState {
   features: Record<string, boolean>;
   protection_level: number;
   capabilities: CapabilityState[];
   services: {
-    llm: { providers: number; enabled: number };
+    llm: LlmStatus;
     abuse: Record<string, unknown>;
     scheduler: { enabled?: boolean; running: boolean; jobs?: ScheduleJob[] };
     disposition: Record<string, boolean>;
@@ -147,6 +158,37 @@ export interface ModelsPage {
   assembly: AssemblyView;
   timeout_seconds: number;
   purposes: string[];
+  /** 每个分工「做什么、缺了会怎样」的说明。 */
+  purpose_guide: PurposeGuideView[];
+  /** 未配置 / 未装载 / 缺分工时的引导。 */
+  guidance: AiGuidance;
+}
+
+export interface PurposeGuideView {
+  key: string;
+  label: string;
+  description: string;
+  required: boolean;
+  recommended: boolean;
+}
+
+export interface AiFeatureView {
+  key: string;
+  label: string;
+  purpose: string;
+  /** 该分工缺失时的具体降级结果。 */
+  without_ai: string;
+}
+
+export interface AiGuidance {
+  configured: boolean;
+  available: boolean;
+  report_ready: boolean;
+  missing_purposes: string[];
+  message: string;
+  steps: string[];
+  features: AiFeatureView[];
+  fallbacks: string[];
 }
 
 export interface AssetView {
@@ -178,10 +220,14 @@ export interface SettingView {
   value: unknown;
   kind: string;
   scope: string;
+  scope_label: string;
   source: string;
   note: string;
   minimum: number | null;
   maximum: number | null;
+  unit: string;
+  /** 是否要重启服务才真正生效。 */
+  restart_required: boolean;
 }
 
 export interface FindingView {
@@ -271,6 +317,8 @@ export interface TaskOutcomeView {
 
 export interface UpdatesView {
   version: string;
+  /** 发布阶段：当前为 MVP，正式版本从 1.0.0 起。 */
+  stage: string;
   mode: string;
   protection_level: number;
   database: {

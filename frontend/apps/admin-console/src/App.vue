@@ -1,14 +1,24 @@
 <script setup lang="ts">
 /**
- * 管理后台外壳：七个页签。
+ * 管理后台外壳：左侧导航 + 顶部页面标题。
  *
  * 页签顺序与后端 `/api/v1/admin/home` 返回的 `sequence` 一致，
  * 避免前后端对「页面有哪些、叫什么」产生分歧。
+ *
+ * 为什么改成侧栏：七页平铺在顶部时，页面一长就找不到当前位置；
+ * 侧栏把「我在哪 / 还能去哪」固定在视野内，主区只承载当前页的内容。
  */
 import { computed, onMounted, ref } from 'vue';
 
-import { api, type HomeOverview } from '@truesight/shared';
+import {
+  api,
+  applyTheme,
+  preferredTheme,
+  type HomeOverview,
+  type ThemeMode,
+} from '@truesight/shared';
 
+import { activePage, navigate, type PageKey } from './nav';
 import HomeView from './views/HomeView.vue';
 import ListsView from './views/ListsView.vue';
 import LogsView from './views/LogsView.vue';
@@ -17,22 +27,18 @@ import ServicesView from './views/ServicesView.vue';
 import SettingsView from './views/SettingsView.vue';
 import UpdatesView from './views/UpdatesView.vue';
 
-type TabKey = 'home' | 'services' | 'models' | 'lists' | 'settings' | 'logs' | 'updates';
-
-const tabs: { key: TabKey; label: string }[] = [
-  { key: 'home', label: '首页' },
-  { key: 'services', label: '服务' },
-  { key: 'models', label: '模型' },
-  { key: 'lists', label: '名单' },
-  { key: 'settings', label: '设置' },
-  { key: 'logs', label: '日志' },
-  { key: 'updates', label: '更新' },
+const tabs: { key: PageKey; label: string; hint: string }[] = [
+  { key: 'home', label: '首页', hint: '总览' },
+  { key: 'services', label: '服务', hint: '开关与任务' },
+  { key: 'models', label: '模型', hint: 'AI 与分工' },
+  { key: 'lists', label: '名单', hint: '资产与黑白名单' },
+  { key: 'settings', label: '设置', hint: '参数调优' },
+  { key: 'logs', label: '日志', hint: '命中与导出' },
+  { key: 'updates', label: '更新', hint: '版本与自检' },
 ];
 
-const initial = new URLSearchParams(globalThis.location?.search ?? '').get('page');
-const active = ref<TabKey>(
-  tabs.some((tab) => tab.key === initial) ? (initial as TabKey) : 'home',
-);
+const active = activePage;
+const currentTab = computed(() => tabs.find((tab) => tab.key === active.value) ?? tabs[0]);
 
 const overview = ref<HomeOverview | null>(null);
 
@@ -49,40 +55,169 @@ const headerMeta = computed(() => {
   return `模式 ${overview.value.mode} · 保护等级 ${overview.value.protection_level}`;
 });
 
+const modeBadge = computed(() => (overview.value?.mode === 'public' ? 'warn' : 'ok'));
+
+// -- 主题 -----------------------------------------------------------------
+
+const theme = ref<ThemeMode>(preferredTheme());
+
+function setTheme(next: ThemeMode) {
+  applyTheme(next);
+  theme.value = next;
+}
+
+// -- 侧栏宽度（可拖拽 / 可键盘调整 / 本地记忆） ---------------------------
+
+const DEFAULT_SIDEBAR_WIDTH = 244;
+const MIN_SIDEBAR_WIDTH = 200;
+const MAX_SIDEBAR_WIDTH = 420;
+const SIDEBAR_WIDTH_KEY = 'truesight.admin.sidebarWidth';
+
+function clampSidebarWidth(value: number): number {
+  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(value)));
+}
+
+function loadSidebarWidth(): number {
+  try {
+    const raw = globalThis.localStorage?.getItem(SIDEBAR_WIDTH_KEY);
+    const value = Number(raw);
+    if (Number.isFinite(value) && value > 0) return clampSidebarWidth(value);
+  } catch {
+    // 读不到就使用默认宽度，不影响使用。
+  }
+  return DEFAULT_SIDEBAR_WIDTH;
+}
+
+function persistSidebarWidth() {
+  try {
+    globalThis.localStorage?.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth.value));
+  } catch {
+    // 存不住宽度不是错误。
+  }
+}
+
+const sidebarWidth = ref(loadSidebarWidth());
+
+/** 指针拖拽：只监听本次拖拽期间的事件，结束后立刻释放。 */
+function startResize(event: PointerEvent) {
+  if (globalThis.matchMedia?.('(max-width: 900px)').matches) return;
+  const startX = event.clientX;
+  const startWidth = sidebarWidth.value;
+  document.body.classList.add('resizing');
+
+  const onMove = (moveEvent: PointerEvent) => {
+    sidebarWidth.value = clampSidebarWidth(startWidth + moveEvent.clientX - startX);
+  };
+  const onEnd = () => {
+    document.body.classList.remove('resizing');
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onEnd);
+    persistSidebarWidth();
+  };
+
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onEnd);
+}
+
+function resetSidebarWidth() {
+  sidebarWidth.value = DEFAULT_SIDEBAR_WIDTH;
+  persistSidebarWidth();
+}
+
+function nudgeSidebarWidth(delta: number) {
+  sidebarWidth.value = clampSidebarWidth(sidebarWidth.value + delta);
+  persistSidebarWidth();
+}
+
 onMounted(loadOverview);
 
 /** 切换页面时刷新顶部状态，避免长期停在一个陈旧数字上。 */
-function switchTo(key: TabKey) {
-  active.value = key;
+function switchTo(key: PageKey) {
+  navigate(key);
   loadOverview();
 }
 </script>
 
 <template>
-  <div class="app-shell">
-    <header class="app-header">
-      <h1>TrueSight / 明鉴 · 本地管理后台</h1>
-      <p class="meta">{{ headerMeta }}</p>
-    </header>
+  <div class="admin-shell" :style="{ '--sidebar-width': `${sidebarWidth}px` }">
+    <aside class="admin-sidebar">
+      <div class="brand">
+        <div class="brand-mark">T</div>
+        <div>
+          <h1>TrueSight</h1>
+          <p>明鉴 · 本地管理后台</p>
+        </div>
+      </div>
 
-    <nav class="tabs">
-      <button
-        v-for="tab in tabs"
-        :key="tab.key"
-        :class="{ active: active === tab.key }"
-        type="button"
-        @click="switchTo(tab.key)"
-      >
-        {{ tab.label }}
-      </button>
-    </nav>
+      <nav class="side-nav">
+        <button
+          v-for="(tab, index) in tabs"
+          :key="tab.key"
+          class="nav-item"
+          :class="{ active: active === tab.key }"
+          type="button"
+          @click="switchTo(tab.key)"
+        >
+          <span class="nav-index">{{ String(index + 1).padStart(2, '0') }}</span>
+          <span>{{ tab.label }}</span>
+        </button>
+      </nav>
 
-    <HomeView v-if="active === 'home'" :overview="overview" @refresh="loadOverview" />
-    <ServicesView v-else-if="active === 'services'" />
-    <ModelsView v-else-if="active === 'models'" />
-    <ListsView v-else-if="active === 'lists'" />
-    <SettingsView v-else-if="active === 'settings'" />
-    <LogsView v-else-if="active === 'logs'" />
-    <UpdatesView v-else />
+      <div class="sidebar-foot">
+        <div class="theme-line">
+          <span>主题</span>
+          <div class="theme-switch" role="group" aria-label="主题选择">
+            <button
+              type="button"
+              :class="{ active: theme === 'light' }"
+              @click="setTheme('light')"
+            >
+              浅色
+            </button>
+            <button type="button" :class="{ active: theme === 'dark' }" @click="setTheme('dark')">
+              深色
+            </button>
+          </div>
+        </div>
+        <p class="meta">{{ headerMeta }}</p>
+        <button class="ghost small" type="button" @click="loadOverview">刷新状态</button>
+      </div>
+
+      <div
+        class="sidebar-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整侧栏宽度"
+        :aria-valuemin="MIN_SIDEBAR_WIDTH"
+        :aria-valuemax="MAX_SIDEBAR_WIDTH"
+        :aria-valuenow="sidebarWidth"
+        tabindex="0"
+        title="拖动调整侧栏宽度（双击复位）"
+        @pointerdown.prevent="startResize"
+        @dblclick="resetSidebarWidth"
+        @keydown.left.prevent="nudgeSidebarWidth(-16)"
+        @keydown.right.prevent="nudgeSidebarWidth(16)"
+      />
+    </aside>
+
+    <main class="admin-main">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">本地管理后台 · {{ currentTab.hint }}</p>
+          <h2>{{ currentTab.label }}</h2>
+        </div>
+        <span class="badge" :class="modeBadge">
+          {{ overview ? overview.mode : 'offline' }}
+        </span>
+      </header>
+
+      <HomeView v-if="active === 'home'" :overview="overview" @refresh="loadOverview" />
+      <ServicesView v-else-if="active === 'services'" />
+      <ModelsView v-else-if="active === 'models'" />
+      <ListsView v-else-if="active === 'lists'" />
+      <SettingsView v-else-if="active === 'settings'" />
+      <LogsView v-else-if="active === 'logs'" />
+      <UpdatesView v-else />
+    </main>
   </div>
 </template>

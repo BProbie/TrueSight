@@ -145,7 +145,7 @@ curl -s "http://127.0.0.1:8000/api/v1/report?target=example-bank-login.top&forma
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/v1/admin/services` | 功能开关、能力健康（可用/降级/熔断 + 连续失败数）、调度器状态、LLM/举报/处置装配情况、安全告警 |
+| GET | `/api/v1/admin/services` | 功能开关、能力健康（可用/降级/熔断 + 连续失败数）、调度器状态、LLM/举报/处置装配情况、安全告警。`services.llm` 含 `available / report_ready / missing_purposes / degradation`，缺 AI 时直接说明哪些能力会降级 |
 | POST | `/api/v1/admin/services/toggle` | `{key, enabled}`；`key` ∈ `goto_enabled / report_enabled / dashboard_enabled / abuse_channel_enabled / schedule_enabled`（后者会联动启停调度器） |
 | POST | `/api/v1/admin/tasks/run` | `{kind, payload?, target_value?}`，同步执行一次任务并返回执行结果 |
 
@@ -153,14 +153,18 @@ curl -s "http://127.0.0.1:8000/api/v1/report?target=example-bank-login.top&forma
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/v1/admin/models` | 供应商列表（**密钥只回遮蔽值**）、当前装配结果与路由 |
-| POST | `/api/v1/admin/models` | 新增：`{name, base_url, api_key, purpose_models?, enabled?, priority?}` |
+| GET | `/api/v1/admin/models` | 供应商列表（**密钥只回遮蔽值**）、当前装配结果与路由、`purpose_guide`（分工说明）与 `guidance`（未配置/缺分工时的引导与降级说明） |
+| POST | `/api/v1/admin/models` | 新增：`{name, base_url, api_key, purpose_models?, enabled?, priority?, notes?}` |
 | PUT | `/api/v1/admin/models/{name}` | 更新；`api_key` 留空表示**不轮换密钥** |
 | DELETE | `/api/v1/admin/models/{name}` | 删除供应商配置 |
 | POST | `/api/v1/admin/models/reload` | 按数据库记录重新装配并热切换到报告生成链（无可用供应商时保持现状） |
 
 `purpose_models` 的键是分工名：`VISION / SOURCE / TEXT / REPORT / GENERAL`，例如
 `{"REPORT": "Qwen/Qwen2.5-7B-Instruct"}`。未知键会被**丢弃**而不是存进去制造脏路由。
+
+`purpose_guide` 说明每个分工**做什么**（例如 REPORT 负责撰写研判报告、GENERAL 是所有
+未显式配置分工的兜底）；`guidance` 给出 `configured / available / report_ready /
+missing_purposes / features / fallbacks / steps`，让前端可以直接引导用户完成配置。
 
 ### 名单
 
@@ -169,21 +173,34 @@ curl -s "http://127.0.0.1:8000/api/v1/report?target=example-bank-login.top&forma
 | GET | `/api/v1/admin/assets` | 受保护资产清单 |
 | POST | `/api/v1/admin/assets` | 新增资产（自动成为白名单成员，立即生效） |
 | PUT | `/api/v1/admin/assets/{id}` | 改品牌名/关键词/启停/备注 |
-| POST | `/api/v1/admin/assets/{id}/disable` | 停用资产（**没有删除接口**：受保护资产必须始终在册） |
+| POST | `/api/v1/admin/assets/{id}/disable` | 停用资产（保留在册，随时可恢复） |
+| DELETE | `/api/v1/admin/assets/{id}?confirm=true` | 删除资产。**必须显式 `confirm=true`**，否则返回 400；删除会同时移除白名单身份，审计保留删除前快照 |
 | GET | `/api/v1/admin/lists` | 名单条目，可按 `list_type` 过滤（`whitelist/blacklist/dictionary`） |
 | POST | `/api/v1/admin/lists` | 新增条目 |
-| PUT | `/api/v1/admin/lists/{id}` | 改启停/理由/过期时间 |
+| PUT | `/api/v1/admin/lists/{id}` | 改值/启停/理由/过期时间（改值会做同类别唯一性校验） |
 | DELETE | `/api/v1/admin/lists/{id}` | 删除条目 |
 
 ### 设置
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/v1/admin/settings` | 可调设置项（含 `source`：进程默认 / 界面覆盖） |
+| GET | `/api/v1/admin/settings` | 可调设置项（含 `scope/scope_label/unit/restart_required` 与 `source`：进程默认 / 界面覆盖） |
 | PUT | `/api/v1/admin/settings` | `{values: {key: value}}`，**先全量校验再落库**，任一项非法则整批拒绝 |
+| POST | `/api/v1/admin/settings/reset?confirm=true` | 恢复全部可调设置到部署基线（启动时的 `.env` / 代码默认值）。必须显式 `confirm=true`；只清除参数覆盖，**不删除**资产、名单、模型供应商与日志；写 `settings.reset` 审计 |
 
-可改的键是白名单：`protection_level`、四个功能开关、`goto.decision_timeout_ms`、
-`goto.human_verify_from_level`、`crawler.respect_robots`、`schedule.enabled`。
+可改的键是白名单（共 26 项，按 `scope` 分组）：
+
+* `basic`：`protection_level`、`goto.decision_timeout_ms`、`goto.max_redirect_hops`、
+  `goto.ticket_ttl_seconds`、`goto.human_verify_from_level`；
+* `service`：四个功能开关与 `schedule.enabled`；
+* `crawler`：`crawler.respect_robots`、`crawler.max_body_bytes`、`crawler.timeout_seconds`；
+* `schedule`：五个任务间隔、`schedule.task_timeout_seconds` 与三个单轮上限
+  （`max_probe_per_scan / max_findings_per_run / max_assessments_per_run`）；
+* `abuse`：`rate_per_minute`、`burst`、`suspicious_delay_ms_min/max`。
+
+保存 `schedule.*` 后：`schedule.enabled` 负责启停调度器，其余键在调度器运行时**立即按新间隔重建任务**。
+`crawler.timeout_seconds / abuse.rate_per_minute / abuse.burst` 由客户端在构造时固定，
+视图里会标记 `restart_required=true`，界面显示「重启后生效」。
 数据库地址、主密钥、SSRF 策略等部署期参数**界面改不了**（这是有意的边界）。
 
 ### 日志 / 命中 / 处置
@@ -191,6 +208,7 @@ curl -s "http://127.0.0.1:8000/api/v1/report?target=example-bank-login.top&forma
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/v1/admin/logs/{kind}` | `kind` ∈ `tasks / audit / abuse / submissions`；`limit` ≤ 500 |
+| GET | `/api/v1/admin/logs/{kind}/export` | 导出日志：`format=csv｜json`（默认 csv）、`limit` ≤ 10000（默认 1000）。响应为附件下载 |
 | GET | `/api/v1/admin/findings` | 命中列表（`limit/offset/status`；**不含报告正文**） |
 | GET | `/api/v1/admin/findings/{id}` | 详情：`report_markdown`、评分因子、证据索引行 |
 | POST | `/api/v1/admin/findings/{id}/review` | `{decision: "confirmed"｜"dismissed"}` 人工审核 |
@@ -198,11 +216,20 @@ curl -s "http://127.0.0.1:8000/api/v1/report?target=example-bank-login.top&forma
 | GET | `/api/v1/admin/abuse` | 举报留痕（默认是演练记录） |
 | POST | `/api/v1/admin/abuse/{id}/confirm` | 人工确认后改用真实通道补发 |
 
+**日志导出的安全约束**：
+
+* 只导出白名单列：任务 `payload`、举报 `request_body`、审计 `detail`、投稿 `auto_verdict`
+  等可能含原始输入的字段**永不出现**；
+* CSV 对以 `= + - @ TAB CR` 开头的单元格加 `'` 前缀，防止 Excel 公式注入；带 UTF-8 BOM；
+* 单次最多 10000 行，响应带 `Content-Disposition: attachment`、`X-Content-Type-Options: nosniff`
+  与 `Cache-Control: no-store`；
+* 每次导出都会写一条 `log.export` 审计（类别、格式、行数、操作者、客户端指纹哈希）。
+
 ### 更新
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/v1/admin/updates` | 版本、运行模式、数据库与证据存储占用、自检结论、升级说明 |
+| GET | `/api/v1/admin/updates` | 版本、发布阶段（MVP）、运行模式、数据库与证据存储占用、自检结论、升级说明 |
 
 ---
 

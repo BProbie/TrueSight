@@ -1,7 +1,7 @@
 {
   "name": "truesight-frontend",
   "private": true,
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "TrueSight / 明鉴 - 前端双应用（公网 web-client 与本地 admin-console）",
   "workspaces": [
     "apps/*",

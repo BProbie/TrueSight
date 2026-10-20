@@ -42,6 +42,24 @@ logger = get_logger(__name__)
 WEB_CLIENT_SPA_PATHS: tuple[str, ...] = ("/gate", "/report")
 
 
+class FrontendStaticFiles(StaticFiles):
+    """前端产物静态服务：HTML 不缓存，带指纹的构建资源长缓存。
+
+    为什么必须显式设置：浏览器会对 ``index.html`` 做启发式缓存，升级后
+    可能继续加载旧入口，表现为「后端已经改了、页面还是旧的」。入口文件
+    走 ``no-cache``（每次都回源校验），Vite 产出的哈希资源才允许 immutable。
+    """
+
+    async def get_response(self, path: str, scope):  # type: ignore[no-untyped-def]
+        response = await super().get_response(path, scope)
+        if response.status_code == 200:
+            if path.endswith(".html") or path in {"", "."}:
+                response.headers["Cache-Control"] = "no-cache"
+            else:
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+
 def web_client_dist(settings: Settings) -> Path:
     """公网侧构建产物目录。"""
     return settings.frontend_dist_path("web-client")
@@ -64,7 +82,9 @@ def mount_frontends(app: FastAPI, settings: Settings) -> dict[str, bool]:
     if settings.is_local:
         admin_dist = admin_console_dist(settings)
         if (admin_dist / "index.html").is_file():
-            app.mount("/admin", StaticFiles(directory=admin_dist, html=True), name="admin-console")
+            app.mount(
+                "/admin", FrontendStaticFiles(directory=admin_dist, html=True), name="admin-console"
+            )
             mounted["admin_console"] = True
             log_event(logger, 20, "已挂载管理后台前端", path=str(admin_dist))
         else:
@@ -77,7 +97,7 @@ def mount_frontends(app: FastAPI, settings: Settings) -> dict[str, bool]:
         # SPA 固定路径：/gate（拦截中间页）与 /report（举报页）都由前端接管。
         for path in WEB_CLIENT_SPA_PATHS:
             app.get(path, include_in_schema=False)(_index_handler(index))
-        app.mount("/", StaticFiles(directory=web_dist, html=True), name="web-client")
+        app.mount("/", FrontendStaticFiles(directory=web_dist, html=True), name="web-client")
         mounted["web_client"] = True
         log_event(logger, 20, "已挂载公网侧前端", path=str(web_dist))
     else:
@@ -90,7 +110,7 @@ def _index_handler(index: Path) -> Callable[[], FileResponse]:
     """生成一个返回指定 index.html 的处理函数（SPA 固定路径用）。"""
 
     def _serve() -> FileResponse:
-        return FileResponse(index)
+        return FileResponse(index, headers={"Cache-Control": "no-cache"})
 
     return _serve
 

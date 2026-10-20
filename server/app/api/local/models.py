@@ -34,6 +34,7 @@ async def create_model(
         purpose_models=payload.purpose_models,
         enabled=payload.enabled,
         priority=payload.priority,
+        notes=payload.notes,
         client_key=client_key,
     )
 

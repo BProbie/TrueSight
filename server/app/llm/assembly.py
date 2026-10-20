@@ -20,7 +20,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -50,6 +50,123 @@ NOTES: dict[str, str] = {
     "bad_url": "接口地址非法，本次未装载。",
     "no_model": "未配置任何分工的模型，本次未装载。",
 }
+
+#: 真正会被业务调用的分工（GENERAL 是兜底，不单独列在这里）。
+CORE_AI_PURPOSES: tuple[str, ...] = (
+    LlmPurpose.VISION.name,
+    LlmPurpose.SOURCE.name,
+    LlmPurpose.TEXT.name,
+    LlmPurpose.REPORT.name,
+)
+
+#: 某个分工缺失时**具体会发生什么**——必须是可诊断的降级，而不是静默少做一步。
+AI_PURPOSE_DEGRADATION: dict[str, str] = {
+    LlmPurpose.VISION.name: "视觉研判跳过：截图不参与比对，评分只依据域名、证书与文本。",
+    LlmPurpose.SOURCE.name: "源码线索抽取跳过：表单与外链线索缺失，研判依据变少。",
+    LlmPurpose.TEXT.name: "文本语义研判跳过：正文只做关键词规则匹配，长篇诱导话术可能漏判。",
+    LlmPurpose.REPORT.name: "报告生成回落到内置规则模板：结构完整，但没有模型撰写的叙述。",
+}
+
+#: 依赖 AI 的功能清单（「模型」页据此引导用户配置）。
+AI_FEATURES: tuple[dict[str, str], ...] = (
+    {
+        "key": "report",
+        "label": "研判报告生成",
+        "purpose": LlmPurpose.REPORT.name,
+        "without_ai": AI_PURPOSE_DEGRADATION[LlmPurpose.REPORT.name],
+    },
+    {
+        "key": "vision",
+        "label": "视觉相似度研判",
+        "purpose": LlmPurpose.VISION.name,
+        "without_ai": AI_PURPOSE_DEGRADATION[LlmPurpose.VISION.name],
+    },
+    {
+        "key": "source",
+        "label": "页面源码线索抽取",
+        "purpose": LlmPurpose.SOURCE.name,
+        "without_ai": AI_PURPOSE_DEGRADATION[LlmPurpose.SOURCE.name],
+    },
+    {
+        "key": "text",
+        "label": "正文语义研判",
+        "purpose": LlmPurpose.TEXT.name,
+        "without_ai": AI_PURPOSE_DEGRADATION[LlmPurpose.TEXT.name],
+    },
+)
+
+
+@dataclass(frozen=True, slots=True)
+class PurposeGuide:
+    """一个模型分工的用途说明（前端「分工说明」表直接渲染）。"""
+
+    key: str
+    label: str
+    description: str
+    #: 缺少它是否会导致**功能不可用**（当前所有 AI 都能降级，故均为 ``False``）。
+    required: bool = False
+    #: 是否强烈建议配置（缺了会明显影响研判质量）。
+    recommended: bool = False
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "key": self.key,
+            "label": self.label,
+            "description": self.description,
+            "required": self.required,
+            "recommended": self.recommended,
+        }
+
+
+#: 分工说明。刻意写成「做什么 + 缺了会怎样」，而不是只给一个英文名。
+PURPOSE_GUIDE: tuple[PurposeGuide, ...] = (
+    PurposeGuide(
+        key=LlmPurpose.VISION.name,
+        label="图像识别（VISION）",
+        description="看抓取到的页面截图：品牌 Logo、登录表单、诱导文案是否在冒充自家页面。",
+        recommended=True,
+    ),
+    PurposeGuide(
+        key=LlmPurpose.SOURCE.name,
+        label="源码分析（SOURCE）",
+        description="读页面 HTML/JS，抽取表单提交地址、外链跳转与品牌关键词等结构化线索。",
+    ),
+    PurposeGuide(
+        key=LlmPurpose.TEXT.name,
+        label="文本研判（TEXT）",
+        description="对标题与正文做语义判断，识别诱导话术、冒充声明与品牌冒用。",
+        recommended=True,
+    ),
+    PurposeGuide(
+        key=LlmPurpose.REPORT.name,
+        label="报告生成（REPORT）",
+        description="把证据与评分因子写成可读的研判报告；未配置时自动回落到内置规则模板。",
+        recommended=True,
+    ),
+    PurposeGuide(
+        key=LlmPurpose.GENERAL.name,
+        label="兜底分工（GENERAL）",
+        description="所有没有显式配置分工的调用都会回退到它（兜底）；只想配一个模型时，配它最省事。",
+        recommended=True,
+    ),
+)
+
+
+def purpose_coverage(mappings: Sequence[Mapping[str, str]]) -> set[str]:
+    """由若干份「分工 → 模型」映射推导出实际可用的核心分工集合。
+
+    ``GENERAL`` 是兜底分工：只要配了它，所有核心分工都能被路由到，因此视为全覆盖。
+    未知分工键与空模型名不参与计算（``LlmProviderConfig.model_for`` 同样不认）。
+    """
+    explicit: set[str] = set()
+    for mapping in mappings:
+        for key, value in (mapping or {}).items():
+            name = str(key).strip().upper()
+            if name in LlmPurpose.__members__ and str(value or "").strip():
+                explicit.add(name)
+    if LlmPurpose.GENERAL.name in explicit:
+        return set(CORE_AI_PURPOSES)
+    return {name for name in CORE_AI_PURPOSES if name in explicit}
 
 
 @dataclass(frozen=True, slots=True)
@@ -274,13 +391,19 @@ def _has_any_model(record: LlmProviderRecord) -> bool:
 
 
 __all__ = [
+    "AI_FEATURES",
+    "AI_PURPOSE_DEGRADATION",
+    "CORE_AI_PURPOSES",
     "DEFAULT_TIMEOUT_SECONDS",
     "NOTES",
+    "PURPOSE_GUIDE",
     "LlmAssembly",
+    "PurposeGuide",
     "SkippedProvider",
     "assemble_from_records",
     "assemble_registry",
     "decrypt_api_key",
     "encrypt_api_key",
     "provider_config_from_record",
+    "purpose_coverage",
 ]

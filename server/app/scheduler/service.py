@@ -112,6 +112,26 @@ class SchedulerService:
             self._started = False
             log_event(logger, 20, "周期任务调度器已停止")
 
+    def reschedule(self) -> list[dict[str, Any]]:
+        """按当前配置重建所有任务的间隔（设置页改完立即生效）。
+
+        只在调度器**运行中**才有意义：未启动时返回计划清单，等 ``start()`` 时一次性注册。
+        任务 id 固定，``replace_existing=True`` 会让 APScheduler 就地替换触发器，
+        因此不会出现「旧任务还在跑、新任务又加一份」的重复执行。
+        """
+        if not self._started:
+            return self.jobs()
+
+        for kind, field in JOB_INTERVALS:
+            self._add_job(kind, int(getattr(self._settings.schedule, field)))
+
+        intervals = {
+            kind.value: int(getattr(self._settings.schedule, field))
+            for kind, field in JOB_INTERVALS
+        }
+        log_event(logger, 20, "周期任务已按新间隔重建", intervals=intervals)
+        return self.jobs()
+
     async def ashutdown(self) -> None:
         """异步关闭：让出一拍，确保调度器真正停下来。
 

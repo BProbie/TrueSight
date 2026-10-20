@@ -2,13 +2,21 @@
 /**
  * 管理后台「名单」页：受保护资产 + 黑白名单 / 词典集。
  *
- * 与后端语义一致的两条约束在此明示：
- * * 受保护资产**只能停用、不能删除**（它同时是白名单成员与品牌基准）；
+ * 与后端语义一致的三条约束在此明示：
+ * * 资产、名单条目都支持**编辑与删除**；删除资产必须二次确认（破坏性动作）；
+ * * 资产也可以只「停用」，保留在册以便随时恢复；
  * * 任何改动立即生效（后端会主动失效名单快照缓存），无需重启。
  */
 import { onMounted, ref } from 'vue';
 
-import { ApiError, api, formatTime, type AssetView, type ListEntryView, type Page } from '@truesight/shared';
+import {
+  ApiError,
+  api,
+  formatTime,
+  type AssetView,
+  type ListEntryView,
+  type Page,
+} from '@truesight/shared';
 
 const assets = ref<AssetView[]>([]);
 const entries = ref<ListEntryView[]>([]);
@@ -19,6 +27,17 @@ const busy = ref(false);
 const assetForm = ref({ value: '', label: '', keywords: '' });
 const entryForm = ref({ list_type: 'blacklist', value: '', reason: '' });
 const filter = ref('');
+
+/** 正在编辑的对象；为 null 时表示没有打开编辑区。 */
+const editingAsset = ref<{ id: number; label: string; keywords: string; notes: string } | null>(
+  null,
+);
+const editingEntry = ref<{
+  id: number;
+  value: string;
+  reason: string;
+  enabled: boolean;
+} | null>(null);
 
 const listTypeLabels: Record<string, string> = {
   whitelist: '白名单',
@@ -66,6 +85,39 @@ async function addAsset() {
   }
 }
 
+function startEditAsset(asset: AssetView) {
+  notice.value = '';
+  error.value = '';
+  editingAsset.value = {
+    id: asset.id,
+    label: asset.label,
+    keywords: asset.brand_keywords.join(', '),
+    notes: asset.notes,
+  };
+}
+
+async function saveAsset() {
+  const draft = editingAsset.value;
+  if (!draft) return;
+  busy.value = true;
+  error.value = '';
+  notice.value = '';
+  try {
+    await api.put(`/admin/assets/${draft.id}`, {
+      label: draft.label.trim(),
+      brand_keywords: keywords(draft.keywords),
+      notes: draft.notes.trim(),
+    });
+    notice.value = '资产信息已更新（立即生效）';
+    editingAsset.value = null;
+  } catch (caught) {
+    error.value = caught instanceof ApiError ? caught.message : '更新失败';
+  } finally {
+    busy.value = false;
+    await load();
+  }
+}
+
 async function disableAsset(asset: AssetView) {
   busy.value = true;
   try {
@@ -92,6 +144,27 @@ async function enableAsset(asset: AssetView) {
   }
 }
 
+async function removeAsset(asset: AssetView) {
+  if (
+    !globalThis.confirm(
+      `确认删除受保护资产「${asset.value}」？\n删除后它不再被视为自家域名，后续访问会走完整检测。`,
+    )
+  ) {
+    return;
+  }
+  busy.value = true;
+  try {
+    await api.del(`/admin/assets/${asset.id}`, { confirm: 'true' });
+    notice.value = `已删除资产：${asset.value}`;
+    if (editingAsset.value?.id === asset.id) editingAsset.value = null;
+  } catch (caught) {
+    error.value = caught instanceof ApiError ? caught.message : '删除失败';
+  } finally {
+    busy.value = false;
+    await load();
+  }
+}
+
 async function addEntry() {
   busy.value = true;
   notice.value = '';
@@ -112,11 +185,46 @@ async function addEntry() {
   }
 }
 
+function startEditEntry(entry: ListEntryView) {
+  notice.value = '';
+  error.value = '';
+  editingEntry.value = {
+    id: entry.id,
+    value: entry.value,
+    reason: entry.reason,
+    enabled: entry.enabled,
+  };
+}
+
+async function saveEntry() {
+  const draft = editingEntry.value;
+  if (!draft) return;
+  busy.value = true;
+  error.value = '';
+  notice.value = '';
+  try {
+    await api.put(`/admin/lists/${draft.id}`, {
+      value: draft.value.trim(),
+      reason: draft.reason.trim(),
+      enabled: draft.enabled,
+    });
+    notice.value = '名单条目已更新（立即生效）';
+    editingEntry.value = null;
+  } catch (caught) {
+    error.value = caught instanceof ApiError ? caught.message : '更新失败';
+  } finally {
+    busy.value = false;
+    await load();
+  }
+}
+
 async function removeEntry(entry: ListEntryView) {
+  if (!globalThis.confirm(`确认删除名单条目「${entry.value}」？`)) return;
   busy.value = true;
   try {
     await api.del(`/admin/lists/${entry.id}`);
     notice.value = `已删除：${entry.value}`;
+    if (editingEntry.value?.id === entry.id) editingEntry.value = null;
   } catch (caught) {
     error.value = caught instanceof ApiError ? caught.message : '删除失败';
   } finally {
@@ -130,16 +238,20 @@ onMounted(load);
 
 <template>
   <section class="panel">
-    <div class="row">
-      <h2 style="flex: 1 1 300px; margin: 0">名单维护</h2>
-      <div style="flex: 0 0 auto">
+    <div class="page-head">
+      <div>
+        <h2>名单维护</h2>
+        <p class="subtle">受保护资产自动进入白名单；黑白名单改动立即生效。</p>
+      </div>
+      <div class="toolbar">
         <button class="ghost" type="button" @click="load">刷新</button>
       </div>
     </div>
     <p v-if="error" class="bad">{{ error }}</p>
     <p v-if="notice" class="ok">{{ notice }}</p>
     <p class="notice">
-      受保护资产同时是白名单成员与品牌基准，因此**只能停用、不能删除**；
+      受保护资产同时是白名单成员与品牌基准：可以停用（保留在册、随时恢复），
+      也可以删除（需二次确认）。删除后该域名不再被视为自家资产，审计里会保留删除前快照。
       所有改动都会立即失效名单缓存，goto 下一个请求即读到新名单。
     </p>
   </section>
@@ -169,17 +281,34 @@ onMounted(load);
           </td>
           <td class="muted">{{ formatTime(asset.created_at) }}</td>
           <td>
+            <button class="ghost small" type="button" :disabled="busy" @click="startEditAsset(asset)">
+              编辑
+            </button>
             <button
               v-if="asset.enabled"
-              class="ghost"
+              class="ghost small"
               type="button"
               :disabled="busy"
               @click="disableAsset(asset)"
             >
               停用
             </button>
-            <button v-else class="ghost" type="button" :disabled="busy" @click="enableAsset(asset)">
+            <button
+              v-else
+              class="ghost small"
+              type="button"
+              :disabled="busy"
+              @click="enableAsset(asset)"
+            >
               启用
+            </button>
+            <button
+              class="ghost small danger"
+              type="button"
+              :disabled="busy"
+              @click="removeAsset(asset)"
+            >
+              删除
             </button>
           </td>
         </tr>
@@ -189,30 +318,60 @@ onMounted(load);
       </tbody>
     </table>
 
-    <h3>新增资产</h3>
-    <div class="row">
-      <label>
-        <span>域名或 URL</span>
-        <input v-model="assetForm.value" type="text" placeholder="example.com" />
-      </label>
-      <label>
-        <span>品牌名</span>
-        <input v-model="assetForm.label" type="text" placeholder="示例银行" />
-      </label>
-      <label>
-        <span>品牌关键词（逗号分隔）</span>
-        <input v-model="assetForm.keywords" type="text" placeholder="示例, 示例银行, 投资" />
-      </label>
-      <div style="flex: 0 0 auto">
-        <button class="primary" type="button" :disabled="busy" @click="addAsset">加入名单</button>
+    <div v-if="editingAsset" class="panel" style="margin-top: 16px">
+      <h3>编辑资产</h3>
+      <div class="form-grid">
+        <label>
+          <span>品牌名</span>
+          <input v-model="editingAsset.label" type="text" />
+        </label>
+        <label>
+          <span>品牌关键词（逗号分隔）</span>
+          <input v-model="editingAsset.keywords" type="text" />
+        </label>
+        <label>
+          <span>备注</span>
+          <input v-model="editingAsset.notes" type="text" />
+        </label>
+        <div class="form-actions">
+          <button class="ghost" type="button" :disabled="busy" @click="editingAsset = null">
+            取消
+          </button>
+          <button class="primary" type="button" :disabled="busy" @click="saveAsset">保存</button>
+        </div>
       </div>
     </div>
+
+    <details class="disclosure">
+      <summary>新增资产</summary>
+      <div class="disclosure-body">
+        <div class="form-grid">
+          <label>
+            <span>域名或 URL</span>
+            <input v-model="assetForm.value" type="text" placeholder="example.com" />
+          </label>
+          <label>
+            <span>品牌名</span>
+            <input v-model="assetForm.label" type="text" placeholder="示例银行" />
+          </label>
+          <label>
+            <span>品牌关键词（逗号分隔）</span>
+            <input v-model="assetForm.keywords" type="text" placeholder="示例, 示例银行, 投资" />
+          </label>
+          <div class="form-actions">
+            <button class="primary" type="button" :disabled="busy" @click="addAsset">
+              加入名单
+            </button>
+          </div>
+        </div>
+      </div>
+    </details>
   </section>
 
   <section class="panel">
     <h3>黑白名单 / 词典集</h3>
-    <div class="row">
-      <label>
+    <div class="toolbar" style="margin-bottom: 12px">
+      <label style="margin: 0; min-width: 180px">
         <span>按类别过滤</span>
         <select v-model="filter" @change="load">
           <option value="">全部</option>
@@ -245,7 +404,15 @@ onMounted(load);
             </span>
           </td>
           <td>
-            <button class="ghost" type="button" :disabled="busy" @click="removeEntry(entry)">
+            <button class="ghost small" type="button" :disabled="busy" @click="startEditEntry(entry)">
+              编辑
+            </button>
+            <button
+              class="ghost small danger"
+              type="button"
+              :disabled="busy"
+              @click="removeEntry(entry)"
+            >
               删除
             </button>
           </td>
@@ -256,27 +423,60 @@ onMounted(load);
       </tbody>
     </table>
 
-    <h3>新增条目</h3>
-    <div class="row">
-      <label>
-        <span>类别</span>
-        <select v-model="entryForm.list_type">
-          <option value="whitelist">白名单</option>
-          <option value="blacklist">黑名单</option>
-          <option value="dictionary">词典集</option>
-        </select>
-      </label>
-      <label>
-        <span>值（域名）</span>
-        <input v-model="entryForm.value" type="text" placeholder="evil.test" />
-      </label>
-      <label>
-        <span>理由</span>
-        <input v-model="entryForm.reason" type="text" placeholder="已确认仿冒" />
-      </label>
-      <div style="flex: 0 0 auto">
-        <button class="primary" type="button" :disabled="busy" @click="addEntry">加入名单</button>
+    <div v-if="editingEntry" class="panel" style="margin-top: 16px">
+      <h3>编辑名单条目</h3>
+      <div class="form-grid">
+        <label>
+          <span>值（域名）</span>
+          <input v-model="editingEntry.value" type="text" />
+        </label>
+        <label>
+          <span>理由</span>
+          <input v-model="editingEntry.reason" type="text" />
+        </label>
+        <label>
+          <span>状态</span>
+          <select v-model="editingEntry.enabled">
+            <option :value="true">生效中</option>
+            <option :value="false">已停用</option>
+          </select>
+        </label>
+        <div class="form-actions">
+          <button class="ghost" type="button" :disabled="busy" @click="editingEntry = null">
+            取消
+          </button>
+          <button class="primary" type="button" :disabled="busy" @click="saveEntry">保存</button>
+        </div>
       </div>
     </div>
+
+    <details class="disclosure">
+      <summary>新增条目</summary>
+      <div class="disclosure-body">
+        <div class="form-grid">
+          <label>
+            <span>类别</span>
+            <select v-model="entryForm.list_type">
+              <option value="whitelist">白名单</option>
+              <option value="blacklist">黑名单</option>
+              <option value="dictionary">词典集</option>
+            </select>
+          </label>
+          <label>
+            <span>值（域名）</span>
+            <input v-model="entryForm.value" type="text" placeholder="evil.test" />
+          </label>
+          <label>
+            <span>理由</span>
+            <input v-model="entryForm.reason" type="text" placeholder="已确认仿冒" />
+          </label>
+          <div class="form-actions">
+            <button class="primary" type="button" :disabled="busy" @click="addEntry">
+              加入名单
+            </button>
+          </div>
+        </div>
+      </div>
+    </details>
   </section>
 </template>

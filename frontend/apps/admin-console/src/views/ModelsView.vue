@@ -110,9 +110,12 @@ onMounted(load);
 
 <template>
   <section class="panel">
-    <div class="row">
-      <h2 style="flex: 1 1 300px; margin: 0">模型供应商</h2>
-      <div style="flex: 0 0 auto">
+    <div class="page-head">
+      <div>
+        <h2>模型供应商</h2>
+        <p class="subtle">密钥只可写入、不可读回；重新装配会把数据库配置热切换到报告生成链。</p>
+      </div>
+      <div class="toolbar">
         <button class="ghost" type="button" @click="load">刷新</button>
         <button class="primary" type="button" :disabled="busy" @click="reload">
           重新装配
@@ -122,12 +125,75 @@ onMounted(load);
     <p v-if="error" class="bad">{{ error }}</p>
     <p v-if="notice" class="ok">{{ notice }}</p>
     <p class="notice">
-      密钥只可写入、不可读回；响应中永远是遮蔽值。重新装配会把数据库里的供应商
-      热切换到报告生成链，无需重启服务。
+      响应中密钥永远是遮蔽值（<code>sk-***xxxx</code>）；数据库里存的是本地加密密文，
+      不会上传任何第三方。
     </p>
   </section>
 
   <template v-if="page">
+    <section v-if="!page.guidance.available" class="panel">
+      <h3 class="warn">需要先配置 AI</h3>
+      <p>{{ page.guidance.message }}</p>
+      <ol>
+        <li v-for="step in page.guidance.steps" :key="step">{{ step }}</li>
+      </ol>
+      <table>
+        <thead>
+          <tr>
+            <th>依赖 AI 的功能</th>
+            <th>分工</th>
+            <th>未配置时的行为（明确降级）</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="feature in page.guidance.features" :key="feature.key">
+            <td>{{ feature.label }}</td>
+            <td class="muted">{{ feature.purpose }}</td>
+            <td class="muted">{{ feature.without_ai }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section v-else-if="page.guidance.missing_purposes.length" class="panel">
+      <h3>AI 已可用，仍有分工缺失</h3>
+      <p class="notice">{{ page.guidance.message }}</p>
+      <ul>
+        <li v-for="message in page.guidance.fallbacks" :key="message" class="muted">
+          {{ message }}
+        </li>
+      </ul>
+    </section>
+
+    <section class="panel">
+      <h3>分工说明</h3>
+      <p class="muted">
+        分工名是后端路由用的固定键；下表说明每个分工「做什么」以及是否建议配置。
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th style="width: 26%">分工</th>
+            <th>作用</th>
+            <th style="width: 14%">建议</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in page.purpose_guide" :key="item.key">
+            <td>
+              {{ item.label }}
+              <div class="muted">{{ item.key }}</div>
+            </td>
+            <td>{{ item.description }}</td>
+            <td>
+              <span v-if="item.recommended" class="badge ok">建议配置</span>
+              <span v-else class="muted">可选</span>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
     <section class="panel">
       <h3>当前路由（装配结果）</h3>
       <p class="muted">
@@ -225,29 +291,37 @@ onMounted(load);
 
     <section class="panel">
       <h3>新增供应商</h3>
-      <label>
-        <span>名称（唯一标识）</span>
-        <input v-model="form.name" type="text" placeholder="siliconflow" />
-      </label>
-      <label>
-        <span>OpenAI 兼容接口地址</span>
-        <input v-model="form.base_url" type="url" placeholder="https://api.siliconflow.cn/v1" />
-      </label>
-      <label>
-        <span>API 密钥（本地加密存储，不会回显）</span>
-        <input v-model="form.api_key" type="password" placeholder="sk-..." autocomplete="off" />
-      </label>
-      <label>
-        <span>优先级（越大越优先）</span>
-        <input v-model.number="form.priority" type="number" min="-100" max="100" />
-      </label>
-      <label>
-        <span>分工 → 模型（每行一条，例如 REPORT=Qwen/Qwen2.5-7B-Instruct）</span>
-        <textarea v-model="form.models" rows="4" placeholder="REPORT=Qwen/Qwen2.5-7B-Instruct" />
-      </label>
-      <button class="primary" type="button" :disabled="busy" @click="createProvider">
-        保存供应商
-      </button>
+      <div class="form-grid">
+        <label>
+          <span>名称（唯一标识）</span>
+          <input v-model="form.name" type="text" placeholder="siliconflow" />
+        </label>
+        <label>
+          <span>OpenAI 兼容接口地址</span>
+          <input v-model="form.base_url" type="url" placeholder="https://api.siliconflow.cn/v1" />
+        </label>
+        <label>
+          <span>API 密钥（本地加密存储，不会回显）</span>
+          <input v-model="form.api_key" type="password" placeholder="sk-..." autocomplete="off" />
+        </label>
+        <label>
+          <span>优先级（越大越优先）</span>
+          <input v-model.number="form.priority" type="number" min="-100" max="100" />
+        </label>
+        <label style="grid-column: 1 / -1">
+          <span>分工 → 模型（每行一条，例如 REPORT=Qwen/Qwen2.5-7B-Instruct）</span>
+          <textarea v-model="form.models" rows="4" placeholder="REPORT=Qwen/Qwen2.5-7B-Instruct" />
+        </label>
+        <p class="notice" style="grid-column: 1 / -1">
+          各分工的作用见上方「分工说明」。只打算接一个模型时，写一行
+          GENERAL=模型名 即可覆盖全部分工；报告生成建议至少单独配置 REPORT。
+        </p>
+        <div class="form-actions">
+          <button class="primary" type="button" :disabled="busy" @click="createProvider">
+            保存供应商
+          </button>
+        </div>
+      </div>
     </section>
   </template>
 </template>

@@ -4,14 +4,14 @@
 # 多阶段能把 Node 与源码构建缓存全部留在构建阶段，最终镜像只带运行所需内容。
 #
 # 构建（在仓库根目录执行）：
-#   docker build -f deploy/Dockerfile -t truesight:0.1.0 .
+#   docker build -f deploy/Dockerfile -t truesight:1.0.0 .
 #
 # 运行：
 #   docker run --rm -p 127.0.0.1:8000:8000 \
 #     -v truesight-data:/app/server/data \
 #     -e TRUESIGHT_SECRET_KEY=<你的主密钥> \
 #     -e TRUESIGHT_MODE=local \
-#     truesight:0.1.0
+#     truesight:1.0.0
 #
 # 注意：默认只监听 127.0.0.1，镜像本身不提供 TLS；对外暴露请经反向代理
 #（见 deploy/nginx/truesight.conf），且务必先替换主密钥。
