@@ -1,0 +1,64 @@
+﻿# =============================================================================
+# scripts/verify.ps1 —— 一次跑完所有质量门禁（提交前 / CI 同款）
+#
+# 用法：
+#   powershell -File scripts/verify.ps1
+#   powershell -File scripts/verify.ps1 -SkipFrontend      # 只验后端（没装 Node 时）
+#
+# 门禁内容：
+#   1. 后端静态检查（ruff check + ruff format --check）
+#   2. 后端全量测试（pytest）
+#   3. 前端构建（vite build，两个应用）
+#
+# 任何一步失败即以非零码退出，便于挂在 pre-commit / CI 上。
+# =============================================================================
+
+param(
+    [switch]$SkipFrontend
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+$server = Join-Path $root "server"
+$python = Join-Path $server ".venv\Scripts\python.exe"
+
+function Step($name) { Write-Host "==> $name" -ForegroundColor Cyan }
+
+if (-not (Test-Path $python)) {
+    Write-Host "未找到虚拟环境：$python" -ForegroundColor Red
+    Write-Host "请先运行：powershell -File scripts/bootstrap.ps1" -ForegroundColor Yellow
+    exit 1
+}
+
+Step "后端静态检查（ruff）"
+Push-Location $server
+try {
+    & $python -m ruff check app tests
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    & $python -m ruff format --check app tests
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+    Step "后端全量测试（pytest）"
+    & $python -m pytest -p no:cacheprovider
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+} finally {
+    Pop-Location
+}
+
+if (-not $SkipFrontend) {
+    Step "前端构建（vite build）"
+    $frontend = Join-Path $root "frontend"
+    if (-not (Test-Path (Join-Path $frontend "node_modules"))) {
+        Write-Host "前端依赖未安装，跳过构建（可运行 scripts/bootstrap.ps1 安装）" -ForegroundColor Yellow
+    } else {
+        Push-Location $frontend
+        try {
+            npm run build
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        } finally {
+            Pop-Location
+        }
+    }
+}
+
+Write-Host "`n全部门禁通过。" -ForegroundColor Green

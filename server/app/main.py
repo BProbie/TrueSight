@@ -1,0 +1,145 @@
+"""FastAPI 应用装配。
+
+职责
+----
+* 按 ``TRUESIGHT_MODE`` 装配路由（``local`` / ``public``）。
+* 把业务异常统一转换为稳定的 JSON 错误结构。
+* 在 lifespan 中初始化数据库表（仅开发场景）与释放连接池。
+
+为什么用工厂函数而不是模块级 ``app = create_app()``
+---------------------------------------------------
+模块级创建会在 **导入时** 就建库、建日志目录、改写全局 logger 配置，
+这对测试与多实例并行运行都是副作用。因此统一使用工厂 + uvicorn 的
+``--factory`` 模式启动::
+
+    uvicorn app.main:create_app --factory --host 127.0.0.1 --port 8000
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
+from app import __version__
+from app.api.router import build_api_router
+from app.context import AppContext, build_context
+from app.core.config import Settings, get_settings
+from app.core.errors import RateLimitedError, TrueSightError
+from app.core.logging import configure_logging, get_logger
+from app.schemas.common import HealthResponse
+from app.web import mount_frontends
+
+logger = get_logger(__name__)
+
+
+def _error_response(exc: TrueSightError, *, expose_internal: bool) -> JSONResponse:
+    headers: dict[str, str] = {}
+    if isinstance(exc, RateLimitedError):
+        retry_after = exc.detail.get("retry_after_seconds")
+        if isinstance(retry_after, int | float):
+            headers["Retry-After"] = str(max(1, int(retry_after)))
+    return JSONResponse(
+        status_code=exc.http_status,
+        content={"error": exc.to_dict(expose_internal=expose_internal)},
+        headers=headers or None,
+    )
+
+
+def create_app(settings: Settings | None = None, *, context: AppContext | None = None) -> FastAPI:
+    """创建应用实例。
+
+    :param settings: 全局设置；缺省从环境读取。
+    :param context: 预置上下文（测试注入脚本化评估器时使用）。
+    """
+    effective_settings = settings or get_settings()
+    effective_context = context or build_context(effective_settings)
+
+    configure_logging(effective_settings)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        logger.info(
+            "TrueSight 服务启动",
+            extra={
+                "mode": effective_settings.mode.value,
+                "protection_level": effective_settings.protection_level,
+            },
+        )
+        if effective_settings.is_local:
+            # 单机部署场景下自动建表；生产环境应改用 `alembic upgrade head`。
+            effective_context.database.create_all()
+            # 数据目录（证据 / 日志 / 运行时）由启动流程确保存在，避免各模块各自兜底。
+            effective_settings.ensure_data_dirs()
+            # 建表之后才能读到库里的覆盖设置与模型供应商，因此这两步必须放在这里：
+            # 1) 应用库内保存的设置覆盖（界面改过的参数重启后依然生效）；
+            # 2) 用数据库里的供应商记录替换环境变量引导的注册表；
+            # 3) 按开关决定是否启动周期任务调度器。
+            applied = effective_context.settings_store.load()
+            if applied:
+                logger.info("已应用库内设置覆盖", extra={"keys": applied})
+            await effective_context.reload_models()
+            if effective_settings.schedule.enabled:
+                effective_context.scheduler.start()
+        try:
+            yield
+        finally:
+            await effective_context.aclose()
+            logger.info("TrueSight 服务已停止")
+
+    app = FastAPI(
+        title="TrueSight / 明鉴",
+        description="旁路式金融品牌仿冒网站防护组件 —— 中转接口与态势数据服务",
+        version=__version__,
+        lifespan=lifespan,
+        # 文档页面仅在调试模式下开放，公网模式不暴露内部结构。
+        docs_url="/docs" if effective_settings.debug else None,
+        redoc_url=None,
+        openapi_url="/openapi.json" if effective_settings.debug else None,
+    )
+    app.state.context = effective_context
+
+    @app.exception_handler(TrueSightError)
+    async def _handle_domain_error(_: Request, exc: TrueSightError) -> JSONResponse:
+        return _error_response(exc, expose_internal=effective_settings.debug)
+
+    @app.exception_handler(RequestValidationError)
+    async def _handle_validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": {
+                    "code": "invalid_input",
+                    "message": "请求参数不合法。",
+                    "detail": {"errors": exc.errors()} if effective_settings.debug else {},
+                }
+            },
+        )
+
+    @app.exception_handler(Exception)
+    async def _handle_unexpected(_: Request, exc: Exception) -> JSONResponse:  # pragma: no cover
+        logger.exception("未捕获异常", extra={"error_type": type(exc).__name__})
+        return _error_response(
+            TrueSightError("服务内部错误"), expose_internal=effective_settings.debug
+        )
+
+    @app.get("/healthz", response_model=HealthResponse, tags=["ops"], summary="健康检查")
+    async def healthz() -> HealthResponse:
+        return HealthResponse(
+            status="ok",
+            mode=effective_settings.mode.value,
+            protection_level=effective_settings.protection_level,
+            version=__version__,
+        )
+
+    app.include_router(build_api_router(effective_settings))
+    # 前端静态产物最后挂载：公网侧挂在根路径上，先注册的 API 路由优先匹配。
+    mount_frontends(app, effective_settings)
+
+    return app
+
+
+__all__ = ["create_app"]

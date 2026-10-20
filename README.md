@@ -1,0 +1,223 @@
+# TrueSight / 明鉴
+
+**旁路式金融品牌仿冒网站防护组件** —— 在用户点击外链的那一刻做一次安全裁决，
+并把「发现 → 研判 → 取证 → 处置」串成一条**可解释、可降级、隐私最小化**的本地流水线。
+
+![tests](https://img.shields.io/badge/tests-997%20passed-brightgreen)
+![lint](https://img.shields.io/badge/ruff-clean-brightgreen)
+![python](https://img.shields.io/badge/python-3.12-blue)
+![license](https://img.shields.io/badge/license-MIT-green)
+
+> 本仓库是《大创方案》**上半部分（自研方案）** 的完整落地实现：
+> 服务端、检测引擎、本地管理后台、双前端、部署编排与文档。
+
+---
+
+## 快速开始
+
+> 前置：**Python 3.12**（必需）、**Node 20+**（可选，仅用于页面；不装也能用接口）。
+
+**方式一：一键启动（推荐，首次运行会自动把环境准备好）**
+
+```powershell
+launch.bat                 # Windows：双击本文件，或在终端执行
+./launch.sh                # Linux / macOS
+```
+
+它会自动：建虚拟环境并装依赖 → 生成 `server/.env` → 按需构建前端页面 → 启动服务 → 打开浏览器。
+想换模式/端口：`launch.bat public 8010`（只读脱敏模式，端口 8010）。
+
+**方式二：分步执行（想看清每一步时用）**
+
+```powershell
+powershell -File scripts/bootstrap.ps1     # ① 准备环境（幂等）
+powershell -File scripts/run.ps1 -BuildFrontend   # ② 构建前端并启动
+```
+
+启动后打开：
+
+| 地址 | 内容 |
+| --- | --- |
+| <http://127.0.0.1:8000/> | 公网侧页面：仿冒态势 / 提交举报 / 拦截提示页 |
+| <http://127.0.0.1:8000/admin/> | 本地管理后台：首页 · 服务 · 模型 · 名单 · 设置 · 日志 · 更新 |
+| <http://127.0.0.1:8000/healthz> | 健康检查 |
+
+**1 分钟验证（无需任何外部账号，逐行复制即可）**：
+
+```powershell
+# ① 探活
+curl.exe -s http://127.0.0.1:8000/healthz
+
+# ② 把自己的资产登记为受保护资产（自动进入白名单，立即生效）
+curl.exe -s -X POST http://127.0.0.1:8000/api/v1/admin/assets -H "Content-Type: application/json" -d '{\"value\":\"example.com\",\"label\":\"示例站点\"}'
+
+# ③ 判定「自家域名」的外链 → 应直接放行（action=allow，reason_code=whitelisted）
+curl.exe -s "http://127.0.0.1:8000/api/v1/goto?to=https%3A%2F%2Fexample.com%2Fnews&format=json"
+
+# ④ 判定一个内网地址 → 应被 SSRF 防护拦下（blocked_ssrf）
+curl.exe -s "http://127.0.0.1:8000/api/v1/goto?to=http%3A%2F%2F127.0.0.1%2F&format=json"
+
+# ⑤ 拉一次脱敏态势数据
+curl.exe -s "http://127.0.0.1:8000/api/v1/dashboard?days=7"
+```
+
+> **两个必须知道的边界**（都是刻意设计，不是缺陷）：
+> 1. **不可解析的域名会被 SSRF 策略拒绝**（fail-closed）——所以不要拿 `xxx-not-exist.top`
+>    这类不存在的域名试判定，会得到 `blocked_ssrf`；
+> 2. **未登记的域名会走真实检测**，需要外网可达且受 2500ms 预算约束；
+>    超出预算时结论为 `indeterminate` 按保护等级降级（2 级下表现为确认页）。
+
+**想离线看完整效果**（含命中详情、证据链、研判报告）：打开
+<http://127.0.0.1:8000/admin/> → 「名单」加一个品牌资产 → 「服务」页点「立即执行」跑一轮扫描
+→ 「日志」页看命中详情与报告。完整演示脚本见 [docs/FAQ.md 第十二节](docs/FAQ.md#十二怎么演示最省事)。
+
+**跑一遍质量门禁**（与 CI 同款：静态检查 + 997 项测试 + 前端构建）：
+
+```powershell
+powershell -File scripts/verify.ps1
+```
+
+不想用脚本？手动步骤见 [server/README.md](server/README.md)；
+容器部署见 [deploy/README.md](deploy/README.md)。
+
+---
+
+## 它解决什么问题
+
+仿冒站点通常靠**外链**把人引过去（邮件、短信、社交平台、被挂马的页面）。
+本项目不改被保护站点的源码，只在**出站跳转**那一刻裁决：
+
+```
+官网外链 ──改写──▶ /api/v1/goto?to=…  ──┬─ 放行 ──▶ 302 直达目标（用户无感）
+                                        ├─ 可疑 ──▶ /gate 提示页（一次性票据 + 人机验证）
+                                        └─ 危险 ──▶ 按保护等级拦截，并自动取证留痕
+```
+
+三条设计主线决定了它的一切取舍：
+
+| 主线 | 含义 | 体现 |
+| --- | --- | --- |
+| **旁路式** | 不侵入被保护站点 | 接入只需改写外链；可随时摘除 |
+| **分级降级** | 单点失败绝不阻断判定 | 每层能力独立降级，降级**必须可见**（`skipped` + 中文说明） |
+| **隐私最小化** | 数据不出本机、不留原文 | 公网端只拿脱敏投影；举报者标识只存带盐哈希；密钥只可写入不可读回 |
+
+---
+
+## 能力矩阵（已实现 vs 明确降级）
+
+| 层 | 能力 | 状态 |
+| --- | --- | --- |
+| L0 域名 | 形近域名生成（10 类手法）、可疑度筛查、新注册域名监控 | ✅ 已实现（新域监控需配情报源） |
+| L0 域名 | RDAP/WHOIS、DNS 解析 | ⚠️ 流水线占位，明确跳过（不静默） |
+| L0 域名 | 威胁情报源 | ⚠️ 未配置即明确跳过 |
+| L1 内容 | 合规抓取（robots + 逐跳 SSRF + 体积上限）、文本语义 | ✅ 已实现 |
+| L1 内容 | TLS 证书分析 | ✅ 已实现 |
+| L1 内容 | ICP 备案核验 | ⚠️ 可插拔（默认明确「未核对」，不假装查过） |
+| L2 多模态 | 研判报告（大模型优先 + 规则模板兜底） | ✅ 已实现（无模型也永远生得出来） |
+| L2 多模态 | 视觉相似度比对 | ⚠️ 需可选依赖 `server[engine]`（playwright/pillow/imagehash） |
+| L3 处置 | 自动取证（原文 + SHA-256 + 时间戳 + 清单） | ✅ 已实现 |
+| L3 处置 | 对外举报通道（默认只演练，人工确认后发送） | ✅ 已实现 |
+| 运维 | 周期任务调度（5 个任务，默认关闭） | ✅ 已实现 |
+| 运维 | 本地管理后台七页 + 审计日志 | ✅ 已实现 |
+
+> 这张表本身就是「分级降级」的证据：每一项都能回答「为什么不做」或「缺什么才能做」。
+> 详见 [docs/DETECTION.md](docs/DETECTION.md)。
+
+---
+
+## 项目结构
+
+```
+server/        FastAPI 服务端（单代码库双模式：local 全功能 / public 只读脱敏）
+  app/core/      配置 · 日志 · 错误 · 安全 · 分级降级
+  app/engine/    检测引擎（纯 Python，不依赖 FastAPI 与数据库）
+  app/services/  业务服务：名单 · 判定 · 举报 · 处置 · 取证 · 后台 · 设置
+  app/api/       路由（public 一组 / local 管理后台一组）
+  app/scheduler/ 周期任务编排与调度接线
+  app/web.py     前端静态产物挂载
+  tests/         997 项测试（与 app 结构镜像）
+frontend/      Vue 3 双前端（npm workspaces + Vite + TS）
+  apps/web-client/     公网侧：看板 / 举报 / 拦截提示页
+  apps/admin-console/  本地管理后台：七模块
+  packages/shared/     共用的 API 客户端、类型契约、中文标签映射
+deploy/        Dockerfile（多阶段）· docker-compose · nginx 示例 · 部署清单
+scripts/       bootstrap.ps1 · run.ps1 · verify.ps1（PowerShell，跨版本可用）
+docs/          架构 / 检测 / 接口 / 数据与隐私 / 开发 / 部署 / FAQ
+```
+
+---
+
+## 文档导航
+
+| 我想… | 去看 |
+| --- | --- |
+| 5 分钟跑起来 | 本页「快速开始」 |
+| 看懂整体怎么运作 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| 搞清检测能力与评分怎么标定 | [docs/DETECTION.md](docs/DETECTION.md) |
+| 调用接口 / 联调前端 | [docs/API.md](docs/API.md) |
+| 了解数据怎么存、隐私怎么保 | [docs/DATA-AND-PRIVACY.md](docs/DATA-AND-PRIVACY.md) |
+| 上手改代码、加一个检测能力 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) |
+| 部署到服务器 / 接入自有站点 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) |
+| 准备**答辩**、回应追问 | [docs/FAQ.md](docs/FAQ.md) ← 建议先看这一篇 |
+| 全部文档索引 | [docs/README.md](docs/README.md) |
+
+---
+
+## 工程约束（不是口号，有守门）
+
+| 约束 | 守门方式 |
+| --- | --- |
+| 每个模块先有全绿测试才进下一个模块 | 997 项测试；`scripts/verify.ps1` 一键复现 |
+| 测试绝不访问真实网络 | 注入假抓取器 / 假证书检查器 / 假简历源，或用 `respx` 打桩 |
+| 外部失败归一化为项目错误类型 | `app/core/errors.py`；上层不认识 httpx/sqlalchemy 异常 |
+| 降级必须可见 | 计划内能力必然落在 executed ∪ skipped（有专门用例） |
+| 日志不得误用标准库关键字、禁用 `print`、关键模块必须走脱敏日志 | `tests/test_conventions.py` 用 AST 扫描 `app/` |
+| 业务错误不被误包装成存储错误 | `tests/db/test_session.py` |
+| 密钥零外泄（日志/异常/响应/repr） | 脱敏工具 + 审查用例 |
+| 前端不得用 `v-html` 渲染模型生成文本 | 报告一律按纯文本渲染 |
+
+---
+
+## 常用命令
+
+```powershell
+# 环境与运行
+powershell -File scripts/bootstrap.ps1            # 一键准备环境（幂等）
+powershell -File scripts/run.ps1                  # 启动（默认 local 模式，127.0.0.1:8000）
+powershell -File scripts/run.ps1 -Mode public     # 只读脱敏模式（无管理后台）
+powershell -File scripts/run.ps1 -Reload          # 开发热重载
+
+# 质量门禁
+powershell -File scripts/verify.ps1               # 静态检查 + 测试 + 前端构建
+powershell -File scripts/verify.ps1 -SkipFrontend # 没装 Node 时只验后端
+
+# 前端（可选）
+cd frontend; npm run dev:admin                    # 管理后台开发服务 5174（/api 代理到 8000）
+cd frontend; npm run build                        # 构建两个应用到 apps/*/dist
+```
+
+---
+
+## 隐私与合规（重要）
+
+1. **不外传**：模型 API 密钥本地加密存储且**只可写入不可读回**；对外举报默认只演练留痕，
+   需「开关 + 通道配置 + 人工确认」三项同时满足才会真正发送；
+2. **合规抓取**：遵循 `robots.txt`（取不到时保守拒绝）、逐跳 SSRF 校验、跳转与体积上限；
+   周期扫描**默认关闭**；
+3. **最小化**：举报者 IP 只存带盐哈希；证据文件存本地磁盘，库中只有「路径 + 哈希 + 脱敏上下文」；
+4. **数据隔离**：公网端只消费单向脱敏投影表，物理上读不到原始证据与注册人信息。
+
+最终合规责任在部署者，详见 [SECURITY.md](SECURITY.md) 与 [docs/DATA-AND-PRIVACY.md](docs/DATA-AND-PRIVACY.md)。
+
+---
+
+## 参与贡献
+
+* 想改代码：[CONTRIBUTING.md](CONTRIBUTING.md)（铁律与流程）+ [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)（怎么加能力/加页面）
+* 想报安全问题：**不要开公开 Issue**，见 [SECURITY.md](SECURITY.md)
+* 行为准则：[CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
+* 变更历史：[CHANGELOG.md](CHANGELOG.md) · 贡献者：[CONTRIBUTORS.md](CONTRIBUTORS.md) · 给 AI 编码代理的说明：[AGENTS.md](AGENTS.md)
+
+## 许可证
+
+[MIT](LICENSE) © 2026 TrueSight / 明鉴 contributors

@@ -1,0 +1,297 @@
+"""应用配置：运行模式、保护等级、阈值与开关。
+
+设计要点
+--------
+* **单一配置源**：所有可调参数集中在 :class:`Settings`，通过 ``TRUESIGHT_`` 前缀的
+  环境变量或 ``.env`` 注入；嵌套项用双下划线分隔，例如
+  ``TRUESIGHT_GOTO__MAX_REDIRECT_HOPS=3``。
+* **无副作用**：构造 :class:`Settings` 只读值 —— 不建目录、不连库、不写日志。
+* **可测试**：测试可传 ``_env_file=None`` 屏蔽本地 ``.env``，并直接覆盖字段。
+* **隐私优先**：密钥统一使用 :class:`~pydantic.SecretStr`，禁止明文外泄。
+"""
+
+from __future__ import annotations
+
+import enum
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import BaseModel, Field, SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+#: 服务端包根目录（``server/``）。用于把相对路径锚定到项目而非当前工作目录。
+SERVER_ROOT: Path = Path(__file__).resolve().parents[2]
+
+#: 仓库根目录（``TrueSight/``）：前端构建产物默认放在这里。
+REPO_ROOT: Path = SERVER_ROOT.parent
+
+#: 初始占位密钥。对外提供服务前必须替换。
+PLACEHOLDER_SECRET = "CHANGE_ME_GENERATE_YOUR_OWN_KEY"
+
+
+class RunMode(enum.StrEnum):
+    """运行模式。
+
+    * ``LOCAL``  —— 完整能力：检测引擎、管理后台、本地库、证据链。
+    * ``PUBLIC`` —— 仅暴露中转与只读脱敏接口；不落原始敏感数据。
+    """
+
+    LOCAL = "local"
+    PUBLIC = "public"
+
+
+class FeaturesSettings(BaseModel):
+    """页面与接口总开关（对应方案「服务」页，默认全开）。"""
+
+    goto_enabled: bool = True
+    report_enabled: bool = True
+    dashboard_enabled: bool = True
+    abuse_channel_enabled: bool = False
+
+
+class GotoSettings(BaseModel):
+    """``/api/v1/goto`` 决策策略。"""
+
+    #: 单次跳转判定的时间预算。
+    #:
+    #: 标定依据：保护等级 ≥2 的判定包含「取 robots.txt + 抓取页面 + TLS 握手」
+    #: 三次往返，1200ms 只能覆盖理想网络下的最快情况，稍有延迟就会超预算并
+    #: 退化为 ``INDETERMINATE``（2 级下表现为多弹一次确认页）。2500ms 才能让
+    #: 一轮内容研判正常跑完；确实超出预算的站点仍按设计走降级路径。
+    decision_timeout_ms: int = Field(default=2500, ge=50, le=30_000)
+    max_redirect_hops: int = Field(default=3, ge=1, le=10)
+    ticket_ttl_seconds: int = Field(default=300, ge=30, le=3600)
+    #: 从该等级起要求「人工点击验证」。默认 3：2 级是性价比模式，
+    #: 若在此就强制人机验证会显著损害正常业务体验（违背方案的「分级降级」要求）。
+    human_verify_from_level: int = Field(default=3, ge=0, le=5)
+
+
+class AbuseSettings(BaseModel):
+    """反滥用：限流、可疑流量随机延迟，以及对上报通道的配置。"""
+
+    rate_per_minute: int = Field(default=60, ge=1, le=100_000)
+    burst: int = Field(default=20, ge=0, le=100_000)
+    suspicious_delay_ms_min: int = Field(default=150, ge=0, le=10_000)
+    suspicious_delay_ms_max: int = Field(default=600, ge=0, le=10_000)
+    #: 上报通道形态：``dry_run``（默认，只生成不发送）/ ``webhook``。
+    #:
+    #: 默认必须是 dry_run：向注册商 / 反诈平台提交举报属于对外产生后果的动作，
+    #: 未经人工确认不得自动发出（见 ``app.services.abuse``）。
+    channel_mode: str = "dry_run"
+    #: webhook 形态下的接收端点；缺失时自动降级为 dry_run。
+    channel_endpoint: str = ""
+    channel_api_key: SecretStr | None = None
+    channel_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
+
+    @model_validator(mode="after")
+    def _validate_delay_range(self) -> AbuseSettings:
+        if self.suspicious_delay_ms_min > self.suspicious_delay_ms_max:
+            raise ValueError("suspicious_delay_ms_min 不能大于 suspicious_delay_ms_max")
+        if self.channel_mode.strip().lower() not in {"dry_run", "webhook"}:
+            raise ValueError("channel_mode 只能是 'dry_run' 或 'webhook'")
+        return self
+
+
+class ScheduleSettings(BaseModel):
+    """周期任务调度（APScheduler）。
+
+    **默认关闭**：后台扫描会产生对外网络请求与存储写入，必须由管理员在
+    管理后台显式开启，避免「装完就在别人站点上跑扫描」。
+
+    成本控制体现在三个上限上：候选生成量（``max_probe_per_scan``）、单次落库
+    命中数（``max_findings_per_run``）与单次重扫记录数（``max_assessments_per_run``）。
+    """
+
+    enabled: bool = False
+    typosquat_scan_minutes: int = Field(default=720, ge=1, le=10_080)
+    new_domain_watch_minutes: int = Field(default=180, ge=1, le=10_080)
+    content_check_minutes: int = Field(default=1440, ge=1, le=10_080)
+    forensics_minutes: int = Field(default=60, ge=1, le=10_080)
+    abuse_report_minutes: int = Field(default=1440, ge=1, le=10_080)
+    #: 单个任务的执行上限；超时即中止并记为失败，避免某个任务卡死调度器。
+    task_timeout_seconds: int = Field(default=900, ge=5, le=7200)
+    max_probe_per_scan: int = Field(default=50, ge=1, le=1000)
+    max_findings_per_run: int = Field(default=20, ge=1, le=500)
+    max_assessments_per_run: int = Field(default=30, ge=1, le=1000)
+
+
+class CrawlerSettings(BaseModel):
+    """抓取行为与合规约束（robots、UA、超时、体积上限）。"""
+
+    user_agent: str = "TrueSight-BrandProtect/0.1 (+https://example.com/security)"
+    respect_robots: bool = True
+    timeout_seconds: float = Field(default=10.0, gt=0, le=120)
+    max_body_bytes: int = Field(default=2 * 1024 * 1024, ge=1024)
+
+
+class SsrfSettings(BaseModel):
+    """SSRF 防护策略。
+
+    使用逗号分隔的字符串而非 list/tuple，避免依赖环境变量的 JSON 解析行为，
+    同时让 ``.env`` 更易读。
+    """
+
+    allowed_schemes: str = "http,https"
+    allowed_ports: str = "80,443"
+    block_private_networks: bool = True
+
+    @property
+    def scheme_set(self) -> frozenset[str]:
+        return frozenset(
+            item.strip().lower() for item in self.allowed_schemes.split(",") if item.strip()
+        )
+
+    @property
+    def port_set(self) -> frozenset[int]:
+        ports: set[int] = set()
+        for raw in self.allowed_ports.split(","):
+            raw = raw.strip()
+            if not raw:
+                continue
+            port = int(raw)
+            if not 1 <= port <= 65535:
+                raise ValueError(f"非法端口: {port}")
+            ports.add(port)
+        if not ports:
+            raise ValueError("allowed_ports 不能为空")
+        return frozenset(ports)
+
+    @model_validator(mode="after")
+    def _validate(self) -> SsrfSettings:
+        # 提前触发解析，让非法配置在启动期而不是运行期暴露。
+        if not self.scheme_set:
+            raise ValueError("allowed_schemes 不能为空")
+        _ = self.port_set
+        return self
+
+
+class LlmBootstrapProvider(BaseModel):
+    """由环境变量引导的单供应商配置（单机调试用）。
+
+    正式的多供应商配置存储在管理后台「模型」页（本地加密），不放在环境变量里。
+    """
+
+    name: str = "siliconflow"
+    base_url: str = "https://api.siliconflow.cn/v1"
+    api_key: SecretStr | None = None
+    model_text: str = ""
+    model_vision: str = ""
+    #: 单次模型调用超时。
+    #:
+    #: 实测依据：带内联图片的视觉请求要先上传大体积图片（一张 150KB 截图约 4000
+    #: token），长文本报告也要生成上千 token；30 秒经常不够，会把一次正常的
+    #: 多模态研判误判成「上游超时」。默认放宽到 120 秒，并允许按部署调整。
+    timeout_seconds: float = Field(default=120.0, gt=0, le=600)
+
+
+class LlmSettings(BaseModel):
+    """LLM 层设置。"""
+
+    default_provider: str = ""
+    bootstrap: LlmBootstrapProvider | None = None
+
+
+class Settings(BaseSettings):
+    """全局设置对象。"""
+
+    model_config = SettingsConfigDict(
+        env_prefix="TRUESIGHT_",
+        env_nested_delimiter="__",
+        env_file=(".env",),
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+    )
+
+    mode: RunMode = RunMode.LOCAL
+    debug: bool = False
+    host: str = "127.0.0.1"
+    port: int = Field(default=8000, ge=1, le=65535)
+
+    data_dir: Path = SERVER_ROOT / "data"
+    #: 前端目录（含两个应用的构建产物）；缺省指向仓库里的 ``frontend/``。
+    frontend_dir: Path = REPO_ROOT / "frontend"
+    database_url: str = ""
+    secret_key: SecretStr = SecretStr(PLACEHOLDER_SECRET)
+    protection_level: int = Field(default=2, ge=0, le=5)
+    public_base_url: str = "http://127.0.0.1:8000"
+
+    features: FeaturesSettings = Field(default_factory=FeaturesSettings)
+    goto: GotoSettings = Field(default_factory=GotoSettings)
+    abuse: AbuseSettings = Field(default_factory=AbuseSettings)
+    crawler: CrawlerSettings = Field(default_factory=CrawlerSettings)
+    schedule: ScheduleSettings = Field(default_factory=ScheduleSettings)
+    ssrf: SsrfSettings = Field(default_factory=SsrfSettings)
+    llm: LlmSettings = Field(default_factory=LlmSettings)
+
+    # -- 派生属性 ---------------------------------------------------------
+
+    @property
+    def is_local(self) -> bool:
+        """是否为本地（全功能）模式。"""
+        return self.mode is RunMode.LOCAL
+
+    @property
+    def is_public(self) -> bool:
+        """是否为公网（只读脱敏）模式。"""
+        return self.mode is RunMode.PUBLIC
+
+    @property
+    def resolved_data_dir(self) -> Path:
+        """把相对 ``data_dir`` 锚定到服务端根目录，返回绝对路径。"""
+        path = self.data_dir
+        if not path.is_absolute():
+            path = (SERVER_ROOT / path).resolve()
+        return path
+
+    def data_path(self, *parts: str) -> Path:
+        """在数据目录下拼接子路径。"""
+        return self.resolved_data_dir.joinpath(*parts)
+
+    def frontend_dist_path(self, app_name: str) -> Path:
+        """某个前端应用的构建产物目录（``frontend/apps/<name>/dist``）。"""
+        return self.frontend_dir.joinpath("apps", app_name, "dist")
+
+    @property
+    def resolved_database_url(self) -> str:
+        """数据库连接串；未显式配置时使用数据目录下的 SQLite 文件。"""
+        if self.database_url:
+            return self.database_url
+        db_file = self.data_path("db", "truesight.db")
+        return f"sqlite+pysqlite:///{db_file.as_posix()}"
+
+    def ensure_data_dirs(self) -> list[Path]:
+        """创建数据目录及其子目录，返回本次确认存在的目录列表。
+
+        显式调用（而非构造时副作用），避免测试与导入阶段产生文件系统写入。
+        """
+        created: list[Path] = []
+        for sub in ("db", "evidence", "logs", "runtime"):
+            target = self.data_path(sub)
+            target.mkdir(parents=True, exist_ok=True)
+            created.append(target)
+        return created
+
+    def security_warnings(self) -> list[str]:
+        """返回启动期应打印的安全告警（不抛异常，保证开发环境可用）。"""
+        warnings: list[str] = []
+        if self.secret_key.get_secret_value() == PLACEHOLDER_SECRET:
+            warnings.append("TRUESIGHT_SECRET_KEY 仍为占位值，对外提供服务前必须替换。")
+        if self.is_public and not self.ssrf.block_private_networks:
+            warnings.append("公网模式下已关闭 SSRF 内网防护，风险极高。")
+        if self.is_public and self.debug:
+            warnings.append("公网模式下开启了 debug，可能泄露内部堆栈信息。")
+        if self.is_public and self.features.abuse_channel_enabled:
+            warnings.append("公网模式不应启用自动举报通道。")
+        return warnings
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """进程级单例设置。测试中可用 :func:`reset_settings_cache` 还原。"""
+    return Settings()
+
+
+def reset_settings_cache() -> None:
+    """清空 :func:`get_settings` 的缓存（仅供测试与热重载使用）。"""
+    get_settings.cache_clear()

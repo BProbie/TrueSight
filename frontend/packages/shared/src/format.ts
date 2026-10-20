@@ -1,0 +1,78 @@
+/**
+ * 展示层格式化与标签映射（两个前端共用）。
+ *
+ * 标签统一放在这里，避免同一份「风险等级 → 中文」在不同页面里各写一遍而出现分歧。
+ */
+
+export const RISK_LABELS: Record<string, string> = {
+  critical: '极高',
+  high: '高',
+  medium: '中',
+  low: '低',
+  unknown: '未知',
+};
+
+export const INTENT_LABELS: Record<string, string> = {
+  brand_infringement: '品牌侵权',
+  phishing: '钓鱼诈骗',
+  investment_fraud: '投资诈骗',
+  unknown: '未分类',
+};
+
+export const FINDING_STATUS_LABELS: Record<string, string> = {
+  new: '新增',
+  pending_review: '待审核',
+  confirmed: '已确认',
+  dismissed: '已排除',
+  reported: '已上报',
+  resolved: '已处置',
+};
+
+export const RISK_CLASSES: Record<string, string> = {
+  critical: 'risk-critical',
+  high: 'risk-high',
+  medium: 'risk-medium',
+  low: 'risk-low',
+  unknown: 'risk-unknown',
+};
+
+export function riskLabel(value: string): string {
+  return RISK_LABELS[value] ?? value;
+}
+
+export function intentLabel(value: string): string {
+  return INTENT_LABELS[value] ?? value;
+}
+
+export function statusLabel(value: string): string {
+  return FINDING_STATUS_LABELS[value] ?? value;
+}
+
+export function riskClass(value: string): string {
+  return RISK_CLASSES[value] ?? 'risk-unknown';
+}
+
+/** 字节数 → 人类可读（例如 1.2 MB）。 */
+export function formatBytes(value: number): string {
+  if (!value) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let size = value;
+  let unit = 0;
+  while (size >= 1024 && unit < units.length - 1) {
+    size /= 1024;
+    unit += 1;
+  }
+  return `${size.toFixed(unit === 0 ? 0 : 1)} ${units[unit]}`;
+}
+
+/**
+ * 后端时间统一是「无时区的 UTC」（例如 `2026-10-20T12:00:00Z`）。
+ * 这里显式解析为本地时间展示，绝不做「猜时区」的处理。
+ */
+export function formatTime(value: string | null | undefined): string {
+  if (!value) return '—';
+  const normalized = value.endsWith('Z') || value.includes('+') ? value : `${value}Z`;
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleString('zh-CN', { hour12: false });
+}

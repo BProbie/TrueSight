@@ -1,0 +1,219 @@
+# 接口手册
+
+统一约定：
+
+* 前缀 `/api/v1`；管理后台为 `/api/v1/admin/*`，**只在 `local` 模式存在**；
+* 所有错误统一信封：`{"error": {"code": "...", "message": "...", "detail": {...}}}`；
+* `detail` 只在 `TRUESIGHT_DEBUG=true` 时返回（避免向攻击者回显内部信息）；
+* 时间统一为「无时区的 UTC」，JSON 里以 `...Z` 结尾；
+* 接口被管理员关闭时返回 **403 `feature_disabled`**（而不是 404 —— 便于排查接入错误）。
+
+## 错误码速查
+
+| code | HTTP | 含义 | 应对 |
+| --- | --- | --- | --- |
+| `invalid_input` | 400 | 参数不合法（含未声明的多余字段） | 检查请求体字段名与取值 |
+| `missing_parameter` | 400 | 缺少必填参数（例如 `/goto` 缺 `to`） | 补参数；不要静默调用 |
+| `feature_disabled` | 403 | 该接口被管理员关闭 | 到管理后台「服务」页开启 |
+| `human_verify_required` | 403 | 需人机验证（保护等级 ≥ 阈值） | 先取挑战票据再带 `human` 重试 |
+| `rate_limited` | 429 | 触发限流（带 `Retry-After`） | 退避重试 |
+| `ssrf_blocked` | 403 | 目标命中 SSRF 规则（内网/元数据/非法端口） | 正常业务不应出现；出现即说明输入可疑 |
+| `crawl_denied` | 502 | 目标站点 robots 禁止抓取 | 本次不抓取（属合规行为，不是故障） |
+| `not_found` | 404 | 资源不存在（或公网模式访问了管理接口） | 检查 id / 运行模式 |
+| `conflict` | 409 | 重复项（同名供应商、重复资产、重复举报） | 改为更新或忽略 |
+| `upstream_unavailable` | 502 | 上游（站点 / 模型 / 情报源 / 举报通道）不可用 | 可重试；判定侧已按降级处理 |
+| `secret_unavailable` | 500 | 密钥不可用（主密钥变更或密文损坏） | 用原主密钥，或重新录入密钥 |
+| `storage_error` | 500 | 存储层故障 | 可重试；检查磁盘与数据库 |
+
+---
+
+## 一、公网接口
+
+### 1. 出站跳转中转 `GET /api/v1/goto`
+
+把受保护站点的出站外链改写成这个地址（见 [deployment 的接入示例](DEPLOYMENT.md)）。
+
+| 参数 | 必填 | 说明 |
+| --- | --- | --- |
+| `to` | 是 | 目的地址（必须是 http/https） |
+| `from` | 否 | 来源地址（用于日志与票据绑定） |
+| `format` | 否 | 传 `json` 返回判定结果而不跳转 |
+
+响应：
+
+* 默认 **302**：放行 → 跳目标；需确认 → 跳 `/gate?ticket=…`；拦截 → 不跳转；
+* `?format=json` → 判定 JSON：
+
+```json
+{
+  "action": "confirm",
+  "level": 2,
+  "target_host": "example-bank-login.top",
+  "source_host": "portal.example-bank.com",
+  "reason_code": "suspicious",
+  "reason": "域名与品牌域高度形近，且页面存在仿冒登录表单",
+  "needs_gate": true,
+  "ticket": "eyJ…",
+  "assessment": {
+    "domain": "example-bank-login.top",
+    "verdict": "suspicious",
+    "score": 58,
+    "risk_level": "medium",
+    "intent": "phishing",
+    "reasons": ["域名包含品牌词但换用 .top 顶级域", "页面要求输入密码"],
+    "degraded": true,
+    "skipped_capabilities": ["rdap_whois", "dns_resolve"]
+  }
+}
+```
+
+```bash
+# 判定「自家域名」的外链（先把它登记为受保护资产）
+curl -s "http://127.0.0.1:8000/api/v1/goto?to=https%3A%2F%2Fexample.com%2Fnews&format=json"
+# {"action":"allow","level":2,"reason_code":"whitelisted","needs_gate":false,…}
+
+# 判定一个内网地址 → 被 SSRF 防护拦下（fail-closed）
+curl -s "http://127.0.0.1:8000/api/v1/goto?to=http%3A%2F%2F127.0.0.1%2F&format=json"
+# {"error":{"code":"blocked_ssrf","message":"目标地址不被允许访问。"}}
+```
+
+> **注意**：`to` 必须能解析到公网地址。域名解析失败时按 fail-closed 拒绝
+> （`blocked_ssrf`）——所以不要用不存在的域名做联调，那会看到 SSRF 拦截而不是判定结果。
+> 未登记的域名会走真实检测（robots + 抓取 + TLS），受 `goto.decision_timeout_ms` 预算约束。
+
+### 2. 用户确认继续 `POST /api/v1/goto/confirm`
+
+| 字段 | 说明 |
+| --- | --- |
+| `ticket` | 由 `/goto` 签发的一次性票据（默认 300s 有效） |
+| `human_token` | 可选，人机验证挑战票据（保护等级 ≥ 3 时必需） |
+
+返回 `{action, allowed, target, reason, extra}`。`allowed=true` 时前端跳 `target`。
+
+### 3. 人机验证挑战 `GET /api/v1/goto/challenge`
+
+返回 `{challenge, ttl_seconds}`。**演示实现**：直接签发一枚与人机验证主体绑定的票据；
+生产环境应在此接入真实人机验证（滑块 / 短信），后端校验逻辑无需改动。
+
+### 4. 人工举报 `GET /api/v1/report`
+
+| 参数 | 必填 | 说明 |
+| --- | --- | --- |
+| `target` | 是（缺省时 302 到举报页） | 被举报网址 |
+| `note` | 否 | 补充说明（≤2000 字） |
+| `human` | 否 | 人机验证票据（高等级必需） |
+| `format` | 否 | 传 `json` 返回受理结果（**程序调用请务必带上**，否则会 302） |
+
+```bash
+curl -s "http://127.0.0.1:8000/api/v1/report?target=example-bank-login.top&format=json"
+# {"submission_id":1,"status":"pending_review","target_domain":"example-bank-login.top",
+#  "reason":"自动初筛未能确认，已转入人工审核队列。","description":"…","finding_id":null,
+#  "duplicate_of":null}
+```
+
+受理状态：`received`（新投稿，等待初筛）· `auto_verified`（初筛确认，已落命中记录）·
+`pending_review`（转人工）· `accepted` · `rejected`（举报自家资产或白名单站点）·
+`duplicate`（同域 30 分钟内重复提交，已合并）。
+
+### 5. 态势看板 `GET /api/v1/dashboard`
+
+| 参数 | 说明 |
+| --- | --- |
+| `days` | 统计窗口 1–365 天，默认 30 |
+
+返回计数、风险/意图/状态分布、地区分布与按天趋势；数据来自脱敏投影表，
+`meta.desensitized = true` 明确告知前端这是脱敏数据。
+
+### 6. 健康检查 `GET /healthz`
+
+返回 `{status, mode, protection_level, version}`。用于探活与编排层重启判断。
+
+---
+
+## 二、管理后台接口（仅 `local` 模式）
+
+所有写操作都会落一条审计（`audit_logs`，含动作、目标、操作者与**客户端标识哈希**）。
+`actor` 固定为 `local-admin`（单机部署下没有多用户体系，这是刻意的简化）。
+
+### 首页
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/admin/home` | 计数、风险/状态/意图分布、任务健康度、证据占用、`sequence`（页面顺序） |
+
+### 服务
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/admin/services` | 功能开关、能力健康（可用/降级/熔断 + 连续失败数）、调度器状态、LLM/举报/处置装配情况、安全告警 |
+| POST | `/api/v1/admin/services/toggle` | `{key, enabled}`；`key` ∈ `goto_enabled / report_enabled / dashboard_enabled / abuse_channel_enabled / schedule_enabled`（后者会联动启停调度器） |
+| POST | `/api/v1/admin/tasks/run` | `{kind, payload?, target_value?}`，同步执行一次任务并返回执行结果 |
+
+### 模型
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/admin/models` | 供应商列表（**密钥只回遮蔽值**）、当前装配结果与路由 |
+| POST | `/api/v1/admin/models` | 新增：`{name, base_url, api_key, purpose_models?, enabled?, priority?}` |
+| PUT | `/api/v1/admin/models/{name}` | 更新；`api_key` 留空表示**不轮换密钥** |
+| DELETE | `/api/v1/admin/models/{name}` | 删除供应商配置 |
+| POST | `/api/v1/admin/models/reload` | 按数据库记录重新装配并热切换到报告生成链（无可用供应商时保持现状） |
+
+`purpose_models` 的键是分工名：`VISION / SOURCE / TEXT / REPORT / GENERAL`，例如
+`{"REPORT": "Qwen/Qwen2.5-7B-Instruct"}`。未知键会被**丢弃**而不是存进去制造脏路由。
+
+### 名单
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/admin/assets` | 受保护资产清单 |
+| POST | `/api/v1/admin/assets` | 新增资产（自动成为白名单成员，立即生效） |
+| PUT | `/api/v1/admin/assets/{id}` | 改品牌名/关键词/启停/备注 |
+| POST | `/api/v1/admin/assets/{id}/disable` | 停用资产（**没有删除接口**：受保护资产必须始终在册） |
+| GET | `/api/v1/admin/lists` | 名单条目，可按 `list_type` 过滤（`whitelist/blacklist/dictionary`） |
+| POST | `/api/v1/admin/lists` | 新增条目 |
+| PUT | `/api/v1/admin/lists/{id}` | 改启停/理由/过期时间 |
+| DELETE | `/api/v1/admin/lists/{id}` | 删除条目 |
+
+### 设置
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/admin/settings` | 可调设置项（含 `source`：进程默认 / 界面覆盖） |
+| PUT | `/api/v1/admin/settings` | `{values: {key: value}}`，**先全量校验再落库**，任一项非法则整批拒绝 |
+
+可改的键是白名单：`protection_level`、四个功能开关、`goto.decision_timeout_ms`、
+`goto.human_verify_from_level`、`crawler.respect_robots`、`schedule.enabled`。
+数据库地址、主密钥、SSRF 策略等部署期参数**界面改不了**（这是有意的边界）。
+
+### 日志 / 命中 / 处置
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/admin/logs/{kind}` | `kind` ∈ `tasks / audit / abuse / submissions`；`limit` ≤ 500 |
+| GET | `/api/v1/admin/findings` | 命中列表（`limit/offset/status`；**不含报告正文**） |
+| GET | `/api/v1/admin/findings/{id}` | 详情：`report_markdown`、评分因子、证据索引行 |
+| POST | `/api/v1/admin/findings/{id}/review` | `{decision: "confirmed"｜"dismissed"}` 人工审核 |
+| POST | `/api/v1/admin/findings/{id}/dispose` | `{collect_evidence?, create_report?, submit_abuse?, confirm_abuse?}` 重新处置（`confirm_abuse` 默认 `false`） |
+| GET | `/api/v1/admin/abuse` | 举报留痕（默认是演练记录） |
+| POST | `/api/v1/admin/abuse/{id}/confirm` | 人工确认后改用真实通道补发 |
+
+### 更新
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/admin/updates` | 版本、运行模式、数据库与证据存储占用、自检结论、升级说明 |
+
+---
+
+## 三、前端与静态页面
+
+| 路径 | 内容 |
+| --- | --- |
+| `/` | 公网侧前端（仿冒态势 / 提交举报 / 拦截提示页） |
+| `/gate` | 拦截中间页（后端 302 会带 `?ticket=…` 到这里） |
+| `/report` | 举报页（`/api/v1/report` 不带参数时会 302 到这里） |
+| `/admin/` | 本地管理后台前端（仅 `local` 模式） |
+| `/docs` | OpenAPI 文档（仅 `TRUESIGHT_DEBUG=true`） |
+
+未构建前端时这些路径返回 404，**不影响任何接口**。

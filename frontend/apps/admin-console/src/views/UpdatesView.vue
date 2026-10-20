@@ -1,0 +1,116 @@
+<script setup lang="ts">
+/**
+ * 管理后台「更新」页：版本、数据占用与本地自检。
+ *
+ * 这里没有「检查更新」按钮：向第三方服务询问部署版本会外发部署信息，
+ * 与本方案的隐私定位冲突；升级由部署者自行拉取代码完成（见页面底部说明）。
+ */
+import { onMounted, ref } from 'vue';
+
+import { ApiError, api, formatBytes, type UpdatesView } from '@truesight/shared';
+
+const page = ref<UpdatesView | null>(null);
+const error = ref('');
+
+async function load() {
+  error.value = '';
+  try {
+    page.value = await api.get<UpdatesView>('/admin/updates');
+  } catch (caught) {
+    error.value = caught instanceof ApiError ? caught.message : '加载失败';
+  }
+}
+
+onMounted(load);
+</script>
+
+<template>
+  <section class="panel">
+    <div class="row">
+      <h2 style="flex: 1 1 300px; margin: 0">版本与自检</h2>
+      <div style="flex: 0 0 auto">
+        <button class="ghost" type="button" @click="load">刷新</button>
+      </div>
+    </div>
+    <p v-if="error" class="bad">{{ error }}</p>
+  </section>
+
+  <template v-if="page">
+    <section class="panel">
+      <div class="grid">
+        <div class="stat">
+          <div class="value">{{ page.version }}</div>
+          <div class="label">服务端版本</div>
+        </div>
+        <div class="stat">
+          <div class="value">{{ page.mode }}</div>
+          <div class="label">运行模式</div>
+        </div>
+        <div class="stat">
+          <div class="value">{{ page.protection_level }}</div>
+          <div class="label">保护等级</div>
+        </div>
+        <div class="stat">
+          <div class="value">{{ page.evidence.files }}</div>
+          <div class="label">证据文件数</div>
+        </div>
+        <div class="stat">
+          <div class="value">{{ formatBytes(page.evidence.bytes) }}</div>
+          <div class="label">证据占用</div>
+        </div>
+        <div class="stat">
+          <div class="value">{{ page.database.settings_rows }}</div>
+          <div class="label">界面覆盖的设置项</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h3>自检结论</h3>
+      <table>
+        <thead>
+          <tr>
+            <th>检查项</th>
+            <th>结论</th>
+            <th>说明</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="check in page.checks" :key="check.name + check.detail">
+            <td>{{ check.name }}</td>
+            <td :class="check.ok ? 'ok' : 'warn'">{{ check.ok ? '通过' : '需处理' }}</td>
+            <td class="muted">{{ check.detail }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="panel">
+      <h3>数据存储</h3>
+      <table>
+        <tbody>
+          <tr>
+            <th>数据库类型</th>
+            <td class="muted">{{ page.database.url_scheme }}</td>
+          </tr>
+          <tr v-for="(count, table) in page.database.rows" :key="table">
+            <th>{{ table }}</th>
+            <td class="muted">{{ count }} 行</td>
+          </tr>
+          <tr>
+            <th>证据目录</th>
+            <td class="muted">{{ page.evidence.path }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="panel">
+      <h3>升级说明</h3>
+      <ul>
+        <li v-for="note in page.notes" :key="note" class="muted">{{ note }}</li>
+        <li class="muted">升级前建议备份：data/db 下数据库文件与 data/evidence 证据目录。</li>
+      </ul>
+    </section>
+  </template>
+</template>

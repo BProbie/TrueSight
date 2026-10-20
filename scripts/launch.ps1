@@ -1,0 +1,118 @@
+﻿# =============================================================================
+# scripts/launch.ps1 —— 一键启动（首次运行会自动把环境准备好）
+#
+# 通常不需要直接调用它：仓库根目录的 launch.bat（Windows，双击即可）与
+# launch.sh（Linux / macOS）都以它为后端逻辑。
+#
+# 它做什么：
+#   1. 缺虚拟环境 / 依赖 → 自动跑 scripts/bootstrap.ps1
+#   2. 缺 .env → 从模板复制（并提醒替换主密钥）
+#   3. 缺前端产物且本机有 Node → 自动构建（失败不阻塞，接口不受影响）
+#   4. 启动服务并打开浏览器；Ctrl+C 停止
+#
+# 用法：
+#   powershell -File scripts/launch.ps1
+#   powershell -File scripts/launch.ps1 -Mode public -Port 8010
+#   powershell -File scripts/launch.ps1 -NoBuild -NoBrowser
+#
+# 自动化友好：设置环境变量 TRUESIGHT_NO_BROWSER=1 可禁用自动打开浏览器
+# （launch.bat 也会透传该变量，便于脚本化启动与 CI 冒烟测试）。
+# =============================================================================
+
+param(
+    [ValidateSet("local", "public")][string]$Mode = "local",
+    [int]$Port = 8000,
+    [switch]$NoBuild,      # 跳过前端构建
+    [switch]$NoBrowser     # 不自动打开浏览器
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+$server = Join-Path $root "server"
+$frontend = Join-Path $root "frontend"
+$venv = Join-Path $server ".venv"
+$python = Join-Path $venv "Scripts\python.exe"
+
+function Step($name) { Write-Host "==> $name" -ForegroundColor Cyan }
+function Warn($text) { Write-Host "!! $text" -ForegroundColor Yellow }
+
+Write-Host ""
+Write-Host "  TrueSight / 明鉴 —— 旁路式金融品牌仿冒防护组件" -ForegroundColor Green
+Write-Host "  模式：$Mode    端口：$Port" -ForegroundColor DarkGray
+Write-Host ""
+
+# -- 1) 环境 ----------------------------------------------------------------
+if (-not (Test-Path $python)) {
+    Step "首次运行：准备环境（建虚拟环境、装依赖）"
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "bootstrap.ps1")
+    if ($LASTEXITCODE -ne 0) { Warn "环境准备失败，请查看上面的输出"; exit 1 }
+} else {
+    Write-Host "环境已就绪（复用 $venv）" -ForegroundColor DarkGray
+}
+
+# -- 2) 配置 ----------------------------------------------------------------
+$envFile = Join-Path $server ".env"
+if (-not (Test-Path $envFile)) {
+    Copy-Item (Join-Path $server ".env.example") $envFile
+    Warn "已生成 server/.env —— 请替换 TRUESIGHT_SECRET_KEY 后再对外提供服务"
+}
+
+# -- 3) 前端（可选，失败不阻塞）--------------------------------------------
+$webDist = Join-Path $frontend "apps\web-client\dist\index.html"
+$adminDist = Join-Path $frontend "apps\admin-console\dist\index.html"
+$needBuild = -not (Test-Path $webDist) -or (-not (Test-Path $adminDist) -and $Mode -eq "local")
+
+if ($needBuild -and -not $NoBuild) {
+    if (Get-Command npm -ErrorAction SilentlyContinue) {
+        Step "构建前端页面（首次运行需要一两分钟）"
+        Push-Location $frontend
+        try {
+            # 某些环境默认 npm 缓存目录不可写；用仓库内缓存避免权限问题
+            $env:npm_config_cache = Join-Path $frontend ".npm-cache"
+            if (-not (Test-Path (Join-Path $frontend "node_modules"))) {
+                npm install --no-audit --no-fund
+            }
+            npm run build
+        } catch {
+            Warn "前端构建失败：页面不可用，但接口与检测能力不受影响"
+        } finally {
+            Pop-Location
+        }
+    } else {
+        Warn "未找到 Node，跳过前端构建（接口可用，只是没有页面）"
+    }
+} elseif ($needBuild) {
+    Warn "已跳过前端构建（-NoBuild）；页面可能 404，接口不受影响"
+}
+
+# -- 4) 启动 ----------------------------------------------------------------
+$env:TRUESIGHT_MODE = $Mode
+$env:TRUESIGHT_HOST = "127.0.0.1"
+$env:TRUESIGHT_PORT = "$Port"
+
+Write-Host ""
+Write-Host "  公网侧页面：http://127.0.0.1:$Port/" -ForegroundColor Green
+if ($Mode -eq "local") {
+    Write-Host "  管理后台：  http://127.0.0.1:$Port/admin/" -ForegroundColor Green
+} else {
+    Write-Host "  公网模式：无管理后台（只提供脱敏数据与举报受理）" -ForegroundColor DarkGray
+}
+Write-Host "  健康检查：  http://127.0.0.1:$Port/healthz" -ForegroundColor DarkGray
+Write-Host "  按 Ctrl+C 停止服务" -ForegroundColor DarkGray
+Write-Host ""
+
+if (-not $NoBrowser -and $env:TRUESIGHT_NO_BROWSER -ne "1") {
+    # 等一秒再打开，避免服务还没监听就打开空白页；打不开也不影响服务
+    Start-Job -ScriptBlock {
+        param($url)
+        Start-Sleep -Seconds 2
+        Start-Process $url
+    } -ArgumentList "http://127.0.0.1:$Port/" | Out-Null
+}
+
+Push-Location $server
+try {
+    & $python -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port $Port
+} finally {
+    Pop-Location
+}
