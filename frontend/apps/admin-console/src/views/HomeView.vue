@@ -11,7 +11,9 @@ import {
   type HomeOverview,
 } from '@truesight/shared';
 
-const props = defineProps<{ overview: HomeOverview | null }>();
+import LoadingBlock from '../components/LoadingBlock.vue';
+
+const props = defineProps<{ overview: HomeOverview | null; loading: boolean; error: string }>();
 defineEmits<{ refresh: [] }>();
 
 const counts = computed(() => props.overview?.counts ?? {});
@@ -20,11 +22,14 @@ const maxRisk = computed(() => Math.max(1, ...Object.values(props.overview?.by_r
 </script>
 
 <template>
-  <section v-if="!overview" class="panel">
+  <section v-if="!overview && loading" class="panel">
+    <LoadingBlock text="正在加载运行总览…" />
+  </section>
+
+  <section v-else-if="!overview" class="panel">
     <h2>无法读取总览</h2>
     <p class="bad">
-      服务端未返回数据。请确认后端以 local 模式运行，且管理后台路由已挂载
-      （公网模式下这些接口不存在）。
+      {{ error || '服务端未返回数据。请确认后端以 local 模式运行，且管理后台路由已挂载。' }}
     </p>
     <button class="ghost" type="button" @click="$emit('refresh')">重新加载</button>
   </section>
@@ -40,7 +45,10 @@ const maxRisk = computed(() => Math.max(1, ...Object.values(props.overview?.by_r
           </p>
         </div>
         <div class="toolbar">
-          <button class="ghost" type="button" @click="$emit('refresh')">刷新</button>
+          <span v-if="loading" class="badge muted">刷新中…</span>
+          <button class="ghost" type="button" :disabled="loading" @click="$emit('refresh')">
+            刷新
+          </button>
         </div>
       </div>
     </section>

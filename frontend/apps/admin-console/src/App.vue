@@ -43,18 +43,27 @@ const active = activePage;
 const currentTab = computed(() => tabs.find((tab) => tab.key === active.value) ?? tabs[0]);
 
 const overview = ref<HomeOverview | null>(null);
+const overviewLoading = ref(false);
+const overviewError = ref('');
 const logoFlash = ref(false);
 
 async function loadOverview() {
+  overviewLoading.value = true;
+  overviewError.value = '';
   try {
     overview.value = await api.get<HomeOverview>('/admin/home');
-  } catch {
+  } catch (caught) {
     overview.value = null;
+    overviewError.value =
+      caught instanceof Error ? caught.message : '无法读取服务端状态，请检查后端是否在运行';
+  } finally {
+    overviewLoading.value = false;
   }
 }
 
 const headerMeta = computed(() => {
-  if (!overview.value) return '无法读取服务端状态（请确认后端在 local 模式运行）';
+  if (overviewLoading.value && !overview.value) return '正在读取服务端状态…';
+  if (!overview.value) return overviewError.value || '无法读取服务端状态（请确认后端在 local 模式运行）';
   return `模式 ${overview.value.mode} · 保护等级 ${overview.value.protection_level}`;
 });
 
@@ -225,12 +234,22 @@ function goHome() {
           <p class="eyebrow">本地管理后台 · {{ currentTab.hint }}</p>
           <h2>{{ currentTab.label }}</h2>
         </div>
-        <span class="badge" :class="modeBadge">
+        <span v-if="overviewLoading" class="badge muted">
+          <span class="loading-spinner" aria-hidden="true"></span>
+          加载中
+        </span>
+        <span v-else class="badge" :class="modeBadge">
           {{ overview ? overview.mode : 'offline' }}
         </span>
       </header>
 
-      <HomeView v-if="active === 'home'" :overview="overview" @refresh="loadOverview" />
+      <HomeView
+        v-if="active === 'home'"
+        :overview="overview"
+        :loading="overviewLoading"
+        :error="overviewError"
+        @refresh="loadOverview"
+      />
       <ServicesView v-else-if="active === 'services'" />
       <ModelsView v-else-if="active === 'models'" />
       <ListsView v-else-if="active === 'lists'" />

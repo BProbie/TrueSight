@@ -13,6 +13,8 @@ import { computed, onMounted, ref } from 'vue';
 
 import { ApiError, api, type SettingView } from '@truesight/shared';
 
+import LoadingBlock from '../components/LoadingBlock.vue';
+
 interface SettingGroup {
   scope: string;
   label: string;
@@ -23,6 +25,7 @@ const items = ref<SettingView[]>([]);
 const drafts = ref<Record<string, unknown>>({});
 const error = ref('');
 const notice = ref('');
+const loading = ref(false);
 const busy = ref(false);
 
 /** 按后端给出的顺序分组（后端顺序已是「基础 → 服务 → 抓取 → 周期 → 反滥用 → 举报与验证」）。 */
@@ -47,12 +50,15 @@ const restartCount = computed(
 
 async function load() {
   error.value = '';
+  loading.value = true;
   try {
     const page = await api.get<{ items: SettingView[] }>('/admin/settings');
     items.value = page.items;
     drafts.value = Object.fromEntries(page.items.map((item) => [item.key, item.value]));
   } catch (caught) {
     error.value = caught instanceof ApiError ? caught.message : '加载失败';
+  } finally {
+    loading.value = false;
   }
 }
 
@@ -115,11 +121,24 @@ onMounted(load);
       <div>
         <h2>可调设置</h2>
         <p class="subtle">
-          共 {{ items.length }} 项，其中 {{ restartCount }} 项需重启服务才生效。
+          <template v-if="items.length > 0">
+            共 {{ items.length }} 项，其中 {{ restartCount }} 项需重启服务才生效。
+          </template>
+          <template v-else-if="loading">正在加载可调设置…</template>
+          <template v-else>暂无可调设置。</template>
         </p>
       </div>
       <div class="toolbar">
-        <button class="ghost" type="button" @click="load">重新读取</button>
+        <span v-if="loading && items.length > 0" class="badge muted">刷新中…</span>
+        <button
+          class="ghost"
+          :class="{ loading }"
+          type="button"
+          :disabled="loading || busy"
+          @click="load"
+        >
+          重新读取
+        </button>
         <button
           class="ghost danger"
           :class="{ loading: busy }"
@@ -148,6 +167,7 @@ onMounted(load);
       调度器会立即按新值重建任务。「恢复默认」只清除参数覆盖，不删除资产、
       名单、模型供应商与日志。
     </p>
+    <LoadingBlock v-if="items.length === 0 && loading" text="正在加载可调设置…" />
   </section>
 
   <div class="settings-grid">

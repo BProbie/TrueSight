@@ -9,15 +9,21 @@ import { onMounted, ref } from 'vue';
 
 import { ApiError, api, formatBytes, type UpdatesView } from '@truesight/shared';
 
+import LoadingBlock from '../components/LoadingBlock.vue';
+
 const page = ref<UpdatesView | null>(null);
 const error = ref('');
+const loading = ref(false);
 
 async function load() {
   error.value = '';
+  loading.value = true;
   try {
     page.value = await api.get<UpdatesView>('/admin/updates');
   } catch (caught) {
     error.value = caught instanceof ApiError ? caught.message : '加载失败';
+  } finally {
+    loading.value = false;
   }
 }
 
@@ -32,10 +38,20 @@ onMounted(load);
         <p class="subtle">单机旁路部署，不联网检查更新；这里给出本地自检与升级说明。</p>
       </div>
       <div class="toolbar">
-        <button class="ghost" type="button" @click="load">刷新</button>
+        <span v-if="loading && page" class="badge muted">刷新中…</span>
+        <button
+          class="ghost"
+          :class="{ loading }"
+          type="button"
+          :disabled="loading"
+          @click="load"
+        >
+          刷新
+        </button>
       </div>
     </div>
     <p v-if="error" class="bad">{{ error }}</p>
+    <LoadingBlock v-if="!page && loading" text="正在读取版本与自检信息…" />
   </section>
 
   <template v-if="page">

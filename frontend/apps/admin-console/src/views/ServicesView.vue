@@ -8,11 +8,14 @@ import { computed, onMounted, ref, watch } from 'vue';
 
 import { ApiError, api, formatTime, type ServiceState, type TaskOutcomeView } from '@truesight/shared';
 
+import LoadingBlock from '../components/LoadingBlock.vue';
 import { navigate } from '../nav';
 
 const state = ref<ServiceState | null>(null);
 const error = ref('');
 const notice = ref('');
+/** 数据加载中（与「操作进行中」的 busy 分开，便于给出明确的加载提示）。 */
+const loading = ref(false);
 const busy = ref(false);
 const lastTask = ref<TaskOutcomeView | null>(null);
 
@@ -63,13 +66,13 @@ const healthClass = computed(() => (value: string) =>
 
 async function load() {
   error.value = '';
-  busy.value = true;
+  loading.value = true;
   try {
     state.value = await api.get<ServiceState>('/admin/services');
   } catch (caught) {
     error.value = caught instanceof ApiError ? caught.message : '加载失败';
   } finally {
-    busy.value = false;
+    loading.value = false;
   }
 }
 
@@ -132,11 +135,12 @@ onMounted(load);
         <p class="subtle">功能开关、周期任务、能力健康与 AI 可用性集中在这里。</p>
       </div>
       <div class="toolbar">
+        <span v-if="loading && state" class="badge muted">刷新中…</span>
         <button
           class="ghost"
-          :class="{ loading: busy }"
+          :class="{ loading: loading || busy }"
           type="button"
-          :disabled="busy"
+          :disabled="loading || busy"
           @click="load"
         >
           刷新
@@ -145,6 +149,7 @@ onMounted(load);
     </div>
     <p v-if="error" class="bad">{{ error }}</p>
     <p v-if="notice" class="ok">{{ notice }}</p>
+    <LoadingBlock v-if="!state && loading" text="正在加载服务状态…" />
   </section>
 
   <template v-if="state">

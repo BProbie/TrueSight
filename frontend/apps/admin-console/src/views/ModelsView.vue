@@ -11,9 +11,12 @@ import { onMounted, ref } from 'vue';
 
 import { ApiError, api, type AssemblyView, type ModelsPage } from '@truesight/shared';
 
+import LoadingBlock from '../components/LoadingBlock.vue';
+
 const page = ref<ModelsPage | null>(null);
 const error = ref('');
 const notice = ref('');
+const loading = ref(false);
 const busy = ref(false);
 
 const form = ref({
@@ -95,10 +98,13 @@ function parseModels(raw: string): Record<string, string> {
 
 async function load() {
   error.value = '';
+  loading.value = true;
   try {
     page.value = await api.get<ModelsPage>('/admin/models');
   } catch (caught) {
     error.value = caught instanceof ApiError ? caught.message : '加载失败';
+  } finally {
+    loading.value = false;
   }
 }
 
@@ -175,12 +181,21 @@ onMounted(load);
         <p class="subtle">密钥只可写入、不可读回；重新装配会把数据库配置热切换到报告生成链。</p>
       </div>
       <div class="toolbar">
-        <button class="ghost" type="button" @click="load">刷新</button>
+        <span v-if="loading && page" class="badge muted">刷新中…</span>
+        <button
+          class="ghost"
+          :class="{ loading }"
+          type="button"
+          :disabled="loading || busy"
+          @click="load"
+        >
+          刷新
+        </button>
         <button
           class="primary"
           :class="{ loading: busy }"
           type="button"
-          :disabled="busy"
+          :disabled="busy || loading"
           @click="reload"
         >
           重新装配
@@ -193,6 +208,7 @@ onMounted(load);
       响应中密钥永远是遮蔽值（<code>sk-***xxxx</code>）；数据库里存的是本地加密密文，
       不会上传任何第三方。
     </p>
+    <LoadingBlock v-if="!page && loading" text="正在加载模型供应商…" />
   </section>
 
   <template v-if="page">

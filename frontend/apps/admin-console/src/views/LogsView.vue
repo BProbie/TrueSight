@@ -2,13 +2,14 @@
 /**
  * 管理后台「日志」页：命中记录（分页 / 筛选 / 导出 / 清空）+ 四类日志。
  *
- * 渲染安全：研判报告正文含**模型生成的文本**，这里只用 `<pre>` 按纯文本展示，
- * 绝不使用 `v-html` —— 否则一次成功的提示词注入就能变成前端 XSS。
+ * 渲染安全：研判报告正文含**模型生成的文本**。Markdown 由本页的
+ * `MarkdownView` 解析成结构化节点后用 Vue 文本插值渲染，**绝不使用 `v-html`**；
+ * 链接只允许 http/https —— 否则一次成功的提示词注入就能变成前端 XSS。
  *
  * 分页与筛选都由后端完成：前端的 `total` 是过滤后的总数，避免「先取 50 条再前端筛选」
  * 造成的页数错乱与漏数据。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue';
 
 import {
   ApiError,
@@ -30,6 +31,8 @@ import {
   type SettingView,
 } from '@truesight/shared';
 
+import LoadingBlock from '../components/LoadingBlock.vue';
+import MarkdownView from '../components/MarkdownView.vue';
 import PaginationBar from '../components/PaginationBar.vue';
 
 type LogKind = 'tasks' | 'audit' | 'abuse' | 'submissions';
@@ -103,23 +106,112 @@ const SUBMISSION_STATUS_LABELS: Record<string, string> = {
   duplicate: '重复投稿',
 };
 
+// -- 界面状态记忆（刷新 / 切换页面后保留） --------------------------------
+
+const LOGS_STATE_KEY = 'truesight.admin.logs.v1';
+const LOG_KINDS: readonly LogKind[] = ['tasks', 'audit', 'abuse', 'submissions'];
+
+interface StoredLogsState {
+  findingStatus: string;
+  findingRisk: string;
+  findingSource: string;
+  findingAccessible: string;
+  findingKeyword: string;
+  findingDays: string;
+  findingSortBy: string;
+  findingSortOrder: 'asc' | 'desc';
+  findingPage: number;
+  logKind: LogKind;
+  logStatus: string;
+  logAction: string;
+  logChannel: string;
+  logKeyword: string;
+  logDays: string;
+  logPage: number;
+  expandedIds: number[];
+}
+
+/**
+ * 读取并**校验**已保存的界面状态。
+ *
+ * 不直接信任 localStorage：选项被重命名或用户手工篡改时，非法值应被丢弃，
+ * 而不是带着一个查不到数据的筛选条件进入页面。
+ */
+function readLogsState(): Partial<StoredLogsState> {
+  try {
+    const raw = globalThis.localStorage?.getItem(LOGS_STATE_KEY);
+    if (!raw) return {};
+    const data = JSON.parse(raw) as Record<string, unknown>;
+
+    const text = (key: string, allowed?: readonly string[]): string | undefined => {
+      const value = data[key];
+      if (typeof value !== 'string') return undefined;
+      if (allowed && !allowed.includes(value)) return undefined;
+      return value.slice(0, 200);
+    };
+    const pageNumber = (key: string): number | undefined => {
+      const value = Number(data[key]);
+      return Number.isInteger(value) && value >= 1 && value <= 100_000 ? value : undefined;
+    };
+
+    const kind = (text('logKind', LOG_KINDS) as LogKind | undefined) ?? 'tasks';
+    const statusPools: Record<LogKind, readonly string[]> = {
+      tasks: Object.keys(TASK_STATUS_LABELS),
+      audit: [''],
+      abuse: Object.keys(ABUSE_STATUS_LABELS),
+      submissions: Object.keys(SUBMISSION_STATUS_LABELS),
+    };
+    const expandedIds = Array.isArray(data.expandedIds)
+      ? data.expandedIds
+          .filter((item): item is number => Number.isInteger(item) && item > 0)
+          .slice(0, 50)
+      : [];
+
+    return {
+      findingStatus: text('findingStatus', Object.keys(FINDING_STATUS_LABELS)) ?? '',
+      findingRisk: text('findingRisk', Object.keys(RISK_LABELS)) ?? '',
+      findingSource: text('findingSource', Object.keys(SOURCE_LABELS)) ?? '',
+      findingAccessible: text('findingAccessible', ACCESSIBLE_OPTIONS.map((item) => item.value)) ?? '',
+      findingKeyword: text('findingKeyword') ?? '',
+      findingDays: text('findingDays', DAY_OPTIONS.map((item) => item.value)) ?? '',
+      findingSortBy: text('findingSortBy', SORT_OPTIONS.map((item) => item.value)) ?? 'last_seen_at',
+      findingSortOrder: text('findingSortOrder', ['asc', 'desc']) as 'asc' | 'desc' | undefined,
+      findingPage: pageNumber('findingPage'),
+      logKind: kind,
+      logStatus: text('logStatus', statusPools[kind]) ?? '',
+      logAction: text('logAction') ?? '',
+      logChannel: text('logChannel', Object.keys(ABUSE_CHANNEL_LABELS)) ?? '',
+      logKeyword: text('logKeyword') ?? '',
+      logDays: text('logDays', DAY_OPTIONS.map((item) => item.value)) ?? '',
+      logPage: pageNumber('logPage'),
+      expandedIds,
+    };
+  } catch {
+    // 存储损坏时从默认状态开始，不影响页面使用。
+    return {};
+  }
+}
+
+const restored = readLogsState();
+
 // -- 命中记录 --------------------------------------------------------------
 
 const findings = ref<FindingView[]>([]);
 const findingTotal = ref(0);
-const findingPage = ref(1);
+const findingPage = ref(restored.findingPage ?? 1);
 const findingLoading = ref(false);
-const findingStatus = ref('');
-const findingRisk = ref('');
-const findingSource = ref('');
-const findingAccessible = ref('');
-const findingKeyword = ref('');
-const findingDays = ref('');
-const findingSortBy = ref('last_seen_at');
-const findingSortOrder = ref<'asc' | 'desc'>('desc');
+const findingStatus = ref(restored.findingStatus ?? '');
+const findingRisk = ref(restored.findingRisk ?? '');
+const findingSource = ref(restored.findingSource ?? '');
+const findingAccessible = ref(restored.findingAccessible ?? '');
+const findingKeyword = ref(restored.findingKeyword ?? '');
+const findingDays = ref(restored.findingDays ?? '');
+const findingSortBy = ref(restored.findingSortBy ?? 'last_seen_at');
+const findingSortOrder = ref<'asc' | 'desc'>(restored.findingSortOrder ?? 'desc');
 
 // 详情内联展开：允许多条同时展开（便于对比），每条各自缓存自己的详情。
-const expandedIds = ref<Set<number>>(new Set());
+// 展开状态也写入 localStorage；切回本页时按 id 重新拉取详情。
+const expandedIds = ref<Set<number>>(new Set(restored.expandedIds ?? []));
 const detailsById = ref<Record<number, FindingView>>({});
 const detailLoadingIds = ref<Set<number>>(new Set());
 
@@ -127,18 +219,74 @@ const detailLoadingIds = ref<Set<number>>(new Set());
 
 const logs = ref<LogRow[]>([]);
 const logTotal = ref(0);
-const logPage = ref(1);
+const logPage = ref(restored.logPage ?? 1);
 const logLoading = ref(false);
-const logKind = ref<LogKind>('tasks');
-const logStatus = ref('');
-const logAction = ref('');
-const logChannel = ref('');
-const logKeyword = ref('');
-const logDays = ref('');
+const logKind = ref<LogKind>(restored.logKind ?? 'tasks');
+const logStatus = ref(restored.logStatus ?? '');
+const logAction = ref(restored.logAction ?? '');
+const logChannel = ref(restored.logChannel ?? '');
+const logKeyword = ref(restored.logKeyword ?? '');
+const logDays = ref(restored.logDays ?? '');
 
 const error = ref('');
 const notice = ref('');
 const busy = ref(false);
+
+/** 当前界面状态的完整快照（筛选 / 排序 / 分页 / 日志页签 / 展开的条目）。 */
+function logsSnapshot(): StoredLogsState {
+  return {
+    findingStatus: findingStatus.value,
+    findingRisk: findingRisk.value,
+    findingSource: findingSource.value,
+    findingAccessible: findingAccessible.value,
+    findingKeyword: findingKeyword.value,
+    findingDays: findingDays.value,
+    findingSortBy: findingSortBy.value,
+    findingSortOrder: findingSortOrder.value,
+    findingPage: findingPage.value,
+    logKind: logKind.value,
+    logStatus: logStatus.value,
+    logAction: logAction.value,
+    logChannel: logChannel.value,
+    logKeyword: logKeyword.value,
+    logDays: logDays.value,
+    logPage: logPage.value,
+    expandedIds: [...expandedIds.value],
+  };
+}
+
+function persistLogsState() {
+  try {
+    globalThis.localStorage?.setItem(LOGS_STATE_KEY, JSON.stringify(logsSnapshot()));
+  } catch {
+    // 隐私模式 / 配额满：记忆失效不影响当前页使用。
+  }
+}
+
+let persistTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+
+/** 输入框每敲一个字符都写 localStorage 太吵；250ms 合并一次即可。 */
+function schedulePersist() {
+  if (persistTimer !== null) globalThis.clearTimeout(persistTimer);
+  persistTimer = globalThis.setTimeout(() => {
+    persistTimer = null;
+    persistLogsState();
+  }, 250);
+}
+
+// 读取一次快照即可建立对所有状态的依赖；任何变化都会自动排一次持久化。
+watchEffect(() => {
+  logsSnapshot();
+  schedulePersist();
+});
+
+onBeforeUnmount(() => {
+  if (persistTimer !== null) {
+    globalThis.clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  persistLogsState();
+});
 
 const logTabs: { key: LogKind; label: string }[] = [
   { key: 'tasks', label: '后台任务' },
@@ -222,12 +370,27 @@ function findingParams(extra: Record<string, string | number | undefined> = {}) 
   };
 }
 
+/** 从记忆里恢复的展开项：只保留当前页仍存在的条目，并重新拉取详情。 */
+function restoreExpandedDetails(items: FindingView[]) {
+  if (expandedIds.value.size === 0) return;
+  const present = new Set(items.map((item) => item.id));
+  for (const id of [...expandedIds.value]) {
+    if (!present.has(id)) {
+      expandedIds.value.delete(id);
+      delete detailsById.value[id];
+      continue;
+    }
+    if (!detailsById.value[id] && !detailLoadingIds.value.has(id)) void loadDetail(id);
+  }
+}
+
 async function loadFindings() {
   findingLoading.value = true;
   try {
     const page = await api.get<Paged<FindingView>>('/admin/findings', findingParams());
     findings.value = page.items;
     findingTotal.value = page.total;
+    restoreExpandedDetails(page.items);
     if (page.items.length === 0 && findingPage.value > 1) {
       // 过滤后页数变少：回退到最后一页，而不是停在空白页。
       findingPage.value = Math.max(1, Math.ceil(page.total / findingPageSize.value));
@@ -663,6 +826,7 @@ onMounted(refreshAll);
         </p>
       </div>
       <div class="toolbar">
+        <span v-if="findingLoading" class="badge muted">正在加载…</span>
         <button class="ghost small" type="button" @click="exportFindings('csv')">导出 CSV</button>
         <button class="ghost small" type="button" @click="exportFindings('json')">导出 JSON</button>
         <button
@@ -814,7 +978,7 @@ onMounted(refreshAll);
                   打开网址
                 </a>
                 <button class="ghost small" type="button" @click="toggleDetail(finding)">
-                  {{ expandedIds.has(finding.id) ? '收起' : '详情' }}
+                  {{ expandedIds.has(finding.id) ? '收起' : '展开' }}
                 </button>
               </div>
             </td>
@@ -822,7 +986,11 @@ onMounted(refreshAll);
           <tr v-if="expandedIds.has(finding.id)" class="detail-row">
             <td colspan="8">
               <div class="inline-detail">
-                <div v-if="detailLoadingIds.has(finding.id)" class="muted">正在加载详情…</div>
+                <LoadingBlock
+                  v-if="detailLoadingIds.has(finding.id)"
+                  compact
+                  text="正在加载详情…"
+                />
                 <template v-else-if="detailsById[finding.id]">
                   <div class="detail-actions">
                     <button
@@ -937,17 +1105,20 @@ onMounted(refreshAll);
                   </table>
 
                   <h4 class="detail-subtitle">研判报告</h4>
-                  <pre class="report">{{
-                    detailsById[finding.id].report_markdown || '（尚未生成报告）'
-                  }}</pre>
+                  <MarkdownView
+                    v-if="detailsById[finding.id].report_markdown"
+                    :source="detailsById[finding.id].report_markdown ?? ''"
+                  />
+                  <p v-else class="muted">（尚未生成报告）</p>
                 </template>
               </div>
             </td>
           </tr>
         </template>
         <tr v-if="findings.length === 0">
-          <td colspan="8" class="muted">
-            {{ findingLoading ? '正在加载…' : '没有符合条件命中记录。' }}
+          <td colspan="8">
+            <LoadingBlock v-if="findingLoading" compact text="正在加载命中记录…" />
+            <span v-else class="muted">没有符合条件命中记录。</span>
           </td>
         </tr>
       </tbody>
@@ -983,6 +1154,7 @@ onMounted(refreshAll);
             {{ tab.label }}
           </button>
         </div>
+        <span v-if="logLoading" class="badge muted">正在加载…</span>
         <button class="ghost" type="button" @click="exportLogs('csv')">导出 CSV</button>
         <button class="ghost" type="button" @click="exportLogs('json')">导出 JSON</button>
       </div>
@@ -1078,8 +1250,9 @@ onMounted(refreshAll);
           </td>
         </tr>
         <tr v-if="logs.length === 0">
-          <td :colspan="logColumns[logKind].length" class="muted">
-            {{ logLoading ? '正在加载…' : '没有符合条件的记录。' }}
+          <td :colspan="logColumns[logKind].length">
+            <LoadingBlock v-if="logLoading" compact text="正在加载日志…" />
+            <span v-else class="muted">没有符合条件的记录。</span>
           </td>
         </tr>
       </tbody>

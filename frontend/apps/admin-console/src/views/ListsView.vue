@@ -18,10 +18,13 @@ import {
   type Page,
 } from '@truesight/shared';
 
+import LoadingBlock from '../components/LoadingBlock.vue';
+
 const assets = ref<AssetView[]>([]);
 const entries = ref<ListEntryView[]>([]);
 const error = ref('');
 const notice = ref('');
+const loading = ref(false);
 const busy = ref(false);
 
 const assetForm = ref({ value: '', label: '', keywords: '' });
@@ -54,6 +57,7 @@ function keywords(raw: string): string[] {
 
 async function load() {
   error.value = '';
+  loading.value = true;
   try {
     const [assetPage, entryPage] = await Promise.all([
       api.get<Page<AssetView>>('/admin/assets'),
@@ -63,6 +67,8 @@ async function load() {
     entries.value = entryPage.items;
   } catch (caught) {
     error.value = caught instanceof ApiError ? caught.message : '加载失败';
+  } finally {
+    loading.value = false;
   }
 }
 
@@ -244,7 +250,16 @@ onMounted(load);
         <p class="subtle">受保护资产自动进入白名单；黑白名单改动立即生效。</p>
       </div>
       <div class="toolbar">
-        <button class="ghost" type="button" @click="load">刷新</button>
+        <span v-if="loading" class="badge muted">正在加载…</span>
+        <button
+          class="ghost"
+          :class="{ loading }"
+          type="button"
+          :disabled="loading || busy"
+          @click="load"
+        >
+          刷新
+        </button>
       </div>
     </div>
     <p v-if="error" class="bad">{{ error }}</p>
@@ -313,7 +328,10 @@ onMounted(load);
           </td>
         </tr>
         <tr v-if="assets.length === 0">
-          <td colspan="6" class="muted">尚未登记受保护资产。</td>
+          <td colspan="6">
+            <LoadingBlock v-if="loading" compact text="正在加载受保护资产…" />
+            <span v-else class="muted">尚未登记受保护资产。</span>
+          </td>
         </tr>
       </tbody>
     </table>
@@ -432,7 +450,10 @@ onMounted(load);
           </td>
         </tr>
         <tr v-if="entries.length === 0">
-          <td colspan="6" class="muted">当前类别下没有条目。</td>
+          <td colspan="6">
+            <LoadingBlock v-if="loading" compact text="正在加载名单条目…" />
+            <span v-else class="muted">当前类别下没有条目。</span>
+          </td>
         </tr>
       </tbody>
     </table>

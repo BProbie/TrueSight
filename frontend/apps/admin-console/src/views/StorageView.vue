@@ -16,6 +16,8 @@ import {
   type StorageStats,
 } from '@truesight/shared';
 
+import LoadingBlock from '../components/LoadingBlock.vue';
+
 const stats = ref<StorageStats | null>(null);
 const loading = ref(false);
 const busy = ref('');
@@ -96,6 +98,7 @@ onMounted(load);
         </p>
       </div>
       <div class="toolbar">
+        <span v-if="loading && stats" class="badge muted">刷新中…</span>
         <button
           class="ghost"
           :class="{ loading }"
@@ -117,6 +120,8 @@ onMounted(load);
     </div>
     <p v-if="error" class="bad">{{ error }}</p>
     <p v-if="notice" class="ok">{{ notice }}</p>
+
+    <LoadingBlock v-if="!stats && loading" text="正在统计存储占用…" />
 
     <template v-if="stats">
       <div class="grid">
