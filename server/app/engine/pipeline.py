@@ -407,6 +407,7 @@ class EngineAssessor:
             },
             executed_capabilities=tuple(_names(executed)),
             skipped_capabilities=tuple(_names(skipped)),
+            content_accessible=(fetch_result is not None and fetch_result.ok),
         )
 
     # -- 内部：能力步骤 ---------------------------------------------------
@@ -457,6 +458,10 @@ class EngineAssessor:
             if error.code is ErrorCode.CAPABILITY_UNAVAILABLE
             else failure_note
         )
+        if capability is Capability.CRAWLER:
+            # 抓取失败的原因差异很大：robots 拒绝、4xx、超时、SSRF 拦截
+            # 不能让用户都看到同一句「页面抓取失败」。
+            note = _crawler_failure_note(error) or note
         return AttemptOutcome(ok=False, note=note)
 
     @staticmethod
@@ -582,6 +587,21 @@ class EngineAssessor:
             executed_capabilities=(),
             skipped_capabilities=tuple(_names(plan.skipped)),
         )
+
+
+def _crawler_failure_note(error: TrueSightError) -> str:
+    """把抓取失败翻译成可诊断的中文原因（不含内部堆栈）。"""
+    if error.code is ErrorCode.CRAWL_DENIED:
+        return "目标站点的 robots.txt 不允许抓取，本次未做内容分析。"
+    if error.code is ErrorCode.UPSTREAM_REJECTED:
+        status = error.detail.get("status_code")
+        suffix = f"（HTTP {status}）" if status else ""
+        return f"目标站点拒绝自动抓取{suffix}，本次未做内容分析。"
+    if error.code is ErrorCode.BLOCKED_SSRF:
+        return "目标地址被安全策略拦截，本次未做内容分析。"
+    if error.code is ErrorCode.UPSTREAM_UNAVAILABLE:
+        return "目标站点连接失败或超时，本次未做内容分析。"
+    return ""
 
 
 def _content_summary(fetch_result: FetchResult | None) -> dict[str, Any] | None:

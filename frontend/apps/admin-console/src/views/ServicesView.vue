@@ -63,10 +63,13 @@ const healthClass = computed(() => (value: string) =>
 
 async function load() {
   error.value = '';
+  busy.value = true;
   try {
     state.value = await api.get<ServiceState>('/admin/services');
   } catch (caught) {
     error.value = caught instanceof ApiError ? caught.message : '加载失败';
+  } finally {
+    busy.value = false;
   }
 }
 
@@ -129,7 +132,15 @@ onMounted(load);
         <p class="subtle">功能开关、周期任务、能力健康与 AI 可用性集中在这里。</p>
       </div>
       <div class="toolbar">
-        <button class="ghost" type="button" @click="load">刷新</button>
+        <button
+          class="ghost"
+          :class="{ loading: busy }"
+          type="button"
+          :disabled="busy"
+          @click="load"
+        >
+          刷新
+        </button>
       </div>
     </div>
     <p v-if="error" class="bad">{{ error }}</p>
@@ -276,7 +287,13 @@ onMounted(load);
           </select>
         </label>
         <div class="form-actions">
-          <button class="primary" type="button" :disabled="busy" @click="runTask">
+          <button
+            class="primary"
+            :class="{ loading: busy }"
+            type="button"
+            :disabled="busy"
+            @click="runTask"
+          >
             {{ busy ? '执行中…' : '执行' }}
           </button>
         </div>

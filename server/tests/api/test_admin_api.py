@@ -2,7 +2,7 @@
 
 核心契约
 --------
-1. **本地模式七页可达**，公网模式**连路由都不存在**（404 而不是 403）。
+1. **本地模式八页可达**，公网模式**连路由都不存在**（404 而不是 403）。
 2. **密钥只进不出**：任何响应体都不含明文或密文。
 3. **错误用统一信封**：业务错误 → ``{"error": {"code": ...}}`` 与对应状态码。
 4. **每个写操作留审计**：可查 ``/api/v1/admin/logs/audit``。
@@ -31,6 +31,7 @@ ADMIN_PAGES = (
     "/api/v1/admin/lists",
     "/api/v1/admin/settings",
     "/api/v1/admin/logs/tasks",
+    "/api/v1/admin/storage",
     "/api/v1/admin/updates",
 )
 
@@ -74,7 +75,14 @@ def _context(client: TestClient) -> Any:
     return client.app.state.context
 
 
-def _seed_finding(client: TestClient, *, domain: str = "fake.example") -> int:
+def _seed_finding(
+    client: TestClient,
+    *,
+    domain: str = "fake.example",
+    score: int = 88,
+    risk_level: RiskLevel = RiskLevel.HIGH,
+    content_accessible: bool | None = None,
+) -> int:
     finding = _context(client).findings.upsert(
         domain=domain,
         url=f"https://{domain}/login",
@@ -82,10 +90,11 @@ def _seed_finding(client: TestClient, *, domain: str = "fake.example") -> int:
         assessment=SiteAssessment(
             domain=domain,
             verdict=Verdict.DANGEROUS,
-            score=88,
-            risk_level=RiskLevel.HIGH,
+            score=score,
+            risk_level=risk_level,
             intent=Intent.PHISHING,
             reasons=("页面存在仿冒登录表单",),
+            content_accessible=content_accessible,
         ),
         protected_asset="example.com",
     )
@@ -133,6 +142,7 @@ def test_home_reports_counts_and_page_sequence(admin_client: TestClient) -> None
     assert payload["counts"]["pending_review"] == 1
     assert payload["mode"] == "local"
     assert payload["sequence"][0] == "home"
+    assert "storage" in payload["sequence"]
     assert payload["protection_level"] == 2
 
 
@@ -241,6 +251,22 @@ def test_models_crud_masks_the_key(admin_client: TestClient) -> None:
     assert updated.status_code == 200
     assert updated.json()["priority"] == 5
     assert updated.json()["enabled"] is False
+
+    # 编辑接口：可改地址 / 分工 / 备注；不传密钥时保持原密钥，且响应仍只含遮蔽值。
+    edited = admin_client.put(
+        "/api/v1/admin/models/siliconflow",
+        json={
+            "base_url": "https://api.example.com/v1",
+            "notes": "备用线路",
+            "purpose_models": {"REPORT": "Qwen/Qwen2.5-14B-Instruct"},
+        },
+    )
+    assert edited.status_code == 200
+    assert edited.json()["base_url"] == "https://api.example.com/v1"
+    assert edited.json()["notes"] == "备用线路"
+    assert edited.json()["purpose_models"] == {"REPORT": "Qwen/Qwen2.5-14B-Instruct"}
+    assert edited.json()["key_configured"] is True
+    assert API_KEY not in edited.text
 
     assert admin_client.delete("/api/v1/admin/models/siliconflow").json()["deleted"] is True
     assert admin_client.get("/api/v1/admin/models").json()["providers"] == []
@@ -452,7 +478,7 @@ def test_settings_reset_requires_confirmation_and_restores_defaults(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["reset"] == body["total"] == 26
+    assert body["reset"] == body["total"] == 29
     assert settings.protection_level == 2
     assert settings.schedule.enabled is False
     assert all(item["source"] == "default" for item in body["items"])
@@ -483,9 +509,170 @@ def test_findings_listing_and_review(admin_client: TestClient) -> None:
     assert reviewed.status_code == 200
     assert reviewed.json()["status"] == FindingStatus.CONFIRMED.value
 
-    filtered = admin_client.get("/api/v1/admin/findings", params={"status": "confirmed"}).json()
-    assert filtered["total"] == 1
-    assert "finding.review" in _audit_actions(admin_client)
+
+def test_findings_support_pagination_and_filters(admin_client: TestClient) -> None:
+    _seed_finding(admin_client, domain="a.example")
+    _seed_finding(admin_client, domain="b.example")
+
+    paged = admin_client.get("/api/v1/admin/findings", params={"limit": 1, "offset": 0}).json()
+    assert paged["total"] == 2
+    assert len(paged["items"]) == 1
+
+    matched = admin_client.get("/api/v1/admin/findings", params={"keyword": "b.example"}).json()
+    assert matched["total"] == 1
+    assert matched["items"][0]["domain"] == "b.example"
+
+    recent = admin_client.get("/api/v1/admin/findings", params={"days": 1}).json()
+    assert recent["total"] == 2
+
+    by_risk = admin_client.get("/api/v1/admin/findings", params={"risk_level": "high"}).json()
+    assert by_risk["total"] == 2
+
+    invalid = admin_client.get("/api/v1/admin/findings", params={"risk_level": "nope"})
+    assert invalid.status_code == 422
+
+
+def test_findings_filter_by_page_content_availability(admin_client: TestClient) -> None:
+    """「能否取得页面内容」是独立筛选维度：NULL（未尝试抓取）不应混入 true/false。"""
+    _seed_finding(admin_client, domain="reachable.example", content_accessible=True)
+    _seed_finding(admin_client, domain="blocked.example", content_accessible=False)
+    _seed_finding(admin_client, domain="untried.example", content_accessible=None)
+
+    ok = admin_client.get("/api/v1/admin/findings", params={"accessible": "true"}).json()
+    assert ok["total"] == 1
+    assert ok["items"][0]["domain"] == "reachable.example"
+    assert ok["items"][0]["content_accessible"] is True
+
+    failed = admin_client.get("/api/v1/admin/findings", params={"accessible": "false"}).json()
+    assert failed["total"] == 1
+    assert failed["items"][0]["domain"] == "blocked.example"
+    assert failed["items"][0]["content_accessible"] is False
+
+    everything = admin_client.get("/api/v1/admin/findings").json()
+    assert everything["total"] == 3
+
+
+def test_findings_support_field_sorting(admin_client: TestClient) -> None:
+    """风险等级按业务权重排序（critical 在最前），而不是按枚举字符串字典序。"""
+    _seed_finding(admin_client, domain="low.example", score=20, risk_level=RiskLevel.LOW)
+    _seed_finding(admin_client, domain="critical.example", score=95, risk_level=RiskLevel.CRITICAL)
+    _seed_finding(admin_client, domain="medium.example", score=60, risk_level=RiskLevel.MEDIUM)
+
+    by_score = admin_client.get(
+        "/api/v1/admin/findings", params={"sort_by": "score", "sort_order": "desc"}
+    ).json()
+    assert [item["score"] for item in by_score["items"]] == [95, 60, 20]
+
+    by_risk = admin_client.get(
+        "/api/v1/admin/findings", params={"sort_by": "risk_level", "sort_order": "asc"}
+    ).json()
+    assert [item["risk_level"] for item in by_risk["items"]] == [
+        RiskLevel.CRITICAL.value,
+        RiskLevel.MEDIUM.value,
+        RiskLevel.LOW.value,
+    ]
+
+    by_domain = admin_client.get(
+        "/api/v1/admin/findings", params={"sort_by": "domain", "sort_order": "asc"}
+    ).json()
+    assert [item["domain"] for item in by_domain["items"]] == [
+        "critical.example",
+        "low.example",
+        "medium.example",
+    ]
+
+    # 未知排序字段不报错，退回默认「最近发现」倒序，避免前端少量拼写错误就 400。
+    fallback = admin_client.get("/api/v1/admin/findings", params={"sort_by": "nope"}).json()
+    assert fallback["total"] == 3
+
+    invalid_order = admin_client.get("/api/v1/admin/findings", params={"sort_order": "sideways"})
+    assert invalid_order.status_code == 422
+
+
+def test_findings_export_honours_filters_and_sorting(admin_client: TestClient) -> None:
+    _seed_finding(admin_client, domain="reachable.example", content_accessible=True, score=30)
+    _seed_finding(admin_client, domain="blocked.example", content_accessible=False, score=90)
+
+    export = admin_client.get(
+        "/api/v1/admin/findings/export",
+        params={
+            "format": "csv",
+            "accessible": "false",
+            "sort_by": "score",
+            "sort_order": "desc",
+        },
+    )
+
+    assert export.status_code == 200
+    text = export.content.decode("utf-8-sig")
+    assert "blocked.example" in text
+    assert "reachable.example" not in text
+    assert "页面可访问" in text.splitlines()[0]
+
+
+def test_storage_stats_open_and_clean(admin_client: TestClient, tmp_path: Path) -> None:
+    """存储页：统计可读、只允许白名单目录、清理只作用于日志与临时文件。"""
+    context = _context(admin_client)
+    stats = admin_client.get("/api/v1/admin/storage").json()
+    assert stats["data_dir"]
+    assert {item["key"] for item in stats["scopes"]} == {"db", "evidence", "logs", "runtime"}
+    assert stats["cleanable"] == ["logs", "runtime"]
+    assert stats["disk"]["total_bytes"] >= stats["disk"]["free_bytes"]
+
+    # 注入假 opener：测试不真的拉起文件管理器。
+    opened: list[Path] = []
+    context.admin._folder_opener = opened.append
+    response = admin_client.post("/api/v1/admin/storage/open", json={"target": "logs"})
+    assert response.status_code == 200
+    assert response.json()["opened"] is True
+    assert opened and opened[0] == tmp_path / "logs"
+
+    rejected = admin_client.post("/api/v1/admin/storage/open", json={"target": "../etc"})
+    assert rejected.status_code == 400
+    assert rejected.json()["error"]["code"] == "invalid_input"
+
+    log_file = tmp_path / "logs" / "runtime.log"
+    log_file.parent.mkdir(parents=True, exist_ok=True)
+    log_file.write_text("x" * 128, encoding="utf-8")
+    cleaned = admin_client.post("/api/v1/admin/storage/clean", json={"target": "logs"})
+    assert cleaned.status_code == 200
+    outcome = cleaned.json()
+    assert not log_file.exists()
+    assert outcome["deleted"] >= 1
+    assert outcome["bytes_freed"] >= 128
+    # 正在被日志系统占用的文件在 Windows 上删不掉，必须如实计入 failed 而不是静默忽略。
+    assert outcome["deleted"] + outcome["failed"] >= 1
+    assert log_file.parent.exists()  # 目录本身保留，日志系统继续写入
+
+    protected = admin_client.post("/api/v1/admin/storage/clean", json={"target": "db"})
+    assert protected.status_code == 400
+    assert "storage.open" in _audit_actions(admin_client)
+    assert "storage.clean" in _audit_actions(admin_client)
+
+
+def test_findings_export_and_clear_require_confirmation(admin_client: TestClient) -> None:
+    _seed_finding(admin_client)
+
+    export = admin_client.get("/api/v1/admin/findings/export", params={"format": "csv"})
+    assert export.status_code == 200
+    assert export.headers["content-disposition"].startswith("attachment;")
+    assert "fake.example" in export.content.decode("utf-8-sig")
+    assert "log.export" in _audit_actions(admin_client)
+
+    rejected = admin_client.delete("/api/v1/admin/findings")
+    assert rejected.status_code == 400
+    assert admin_client.get("/api/v1/admin/findings").json()["total"] == 1
+
+    cleared = admin_client.delete("/api/v1/admin/findings", params={"confirm": "true"})
+    assert cleared.status_code == 200
+    assert cleared.json()["deleted"] == 1
+    assert admin_client.get("/api/v1/admin/findings").json()["total"] == 0
+    assert "finding.clear" in _audit_actions(admin_client)
+    # 清空后按状态过滤也不会再有数据
+    assert (
+        admin_client.get("/api/v1/admin/findings", params={"status": "confirmed"}).json()["total"]
+        == 0
+    )
 
 
 def test_findings_review_rejects_unknown_decision(admin_client: TestClient) -> None:
@@ -625,6 +812,50 @@ def test_logs_export_validates_kind_format_and_limit(admin_client: TestClient) -
     assert invalid_format.status_code == 400
     over_limit = admin_client.get("/api/v1/admin/logs/audit/export", params={"limit": 10_001})
     assert over_limit.status_code == 422
+
+
+def test_logs_support_pagination_and_filters(admin_client: TestClient) -> None:
+    admin_client.post("/api/v1/admin/assets", json={"value": "example.com"})
+    admin_client.post(
+        "/api/v1/admin/tasks/run", json={"kind": "forensics", "target_value": "a.test"}
+    )
+    admin_client.post("/api/v1/admin/tasks/run", json={"kind": "abuse_report"})
+
+    page = admin_client.get("/api/v1/admin/logs/tasks", params={"limit": 1}).json()
+    assert page["total"] == 2
+    assert len(page["items"]) == 1
+    assert set(page) >= {"items", "total", "limit", "offset", "kind", "kinds"}
+
+    by_keyword = admin_client.get("/api/v1/admin/logs/tasks", params={"keyword": "a.test"}).json()
+    assert by_keyword["total"] == 1
+
+    by_status = admin_client.get("/api/v1/admin/logs/tasks", params={"status": "skipped"}).json()
+    assert by_status["total"] == 2
+
+    recent = admin_client.get("/api/v1/admin/logs/tasks", params={"days": 1}).json()
+    assert recent["total"] == 2
+
+    audit = admin_client.get("/api/v1/admin/logs/audit", params={"action": "asset.create"}).json()
+    assert audit["total"] == 1
+
+    bad_filter = admin_client.get("/api/v1/admin/logs/tasks", params={"status": "nope"})
+    assert bad_filter.status_code == 400
+    assert bad_filter.json()["error"]["code"] == "invalid_input"
+
+
+def test_logs_export_honours_filters(admin_client: TestClient) -> None:
+    admin_client.post("/api/v1/admin/assets", json={"value": "example.com"})
+    admin_client.post("/api/v1/admin/assets", json={"value": "other.example"})
+
+    filtered = admin_client.get(
+        "/api/v1/admin/logs/audit/export",
+        params={"format": "json", "action": "asset.create", "limit": 1},
+    )
+
+    assert filtered.status_code == 200
+    rows = filtered.json()
+    assert len(rows) == 1
+    assert rows[0]["action"] == "asset.create"
 
 
 def test_public_mode_hides_log_export(public_client: TestClient) -> None:

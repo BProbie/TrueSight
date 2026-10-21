@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 from app.core.config import Settings
 from app.core.errors import ConflictError, StorageError
-from app.db.models import ProtectedAsset
+from app.db.models import Finding, ProtectedAsset
 from app.db.session import Database, create_engine_from_settings
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 
@@ -93,6 +93,41 @@ def test_create_all_and_drop_all(tmp_path: Path) -> None:
     try:
         database.create_all()
         database.drop_all()
+    finally:
+        database.dispose()
+
+
+def test_create_all_backfills_new_nullable_column_on_existing_database(tmp_path: Path) -> None:
+    """旧库升级：``create_all`` 必须补齐新增列，否则查询会报 no such column。
+
+    这正是线上「每次扫描都失败 + 数据存储异常」的根因：``create_all`` 只建表、
+    不改表，新增字段会让所有 SELECT 直接失败并被归一化成 StorageError。
+    """
+    target = tmp_path / "old.db"
+    settings = Settings(
+        _env_file=None,
+        database_url=f"sqlite+pysqlite:///{target.as_posix()}",
+    )
+    database = Database.from_settings(settings)
+    try:
+        database.create_all()
+        # 还原成升级前的旧表：先删索引，再删列（SQLite 不允许删被索引的列）。
+        with database.engine.begin() as connection:
+            connection.execute(text("DROP INDEX ix_findings_content_accessible"))
+            connection.execute(text("ALTER TABLE findings DROP COLUMN content_accessible"))
+
+        database.create_all()  # 模拟重启：自动补齐
+        database.create_all()  # 幂等：重复启动不报错
+
+        with database.engine.connect() as connection:
+            columns = {row[1] for row in connection.execute(text("PRAGMA table_info(findings)"))}
+            indexes = {row[1] for row in connection.execute(text("PRAGMA index_list(findings)"))}
+        assert "content_accessible" in columns
+        assert "ix_findings_content_accessible" in indexes
+
+        # 补列之后命中查询恢复正常（不再抛 StorageError）。
+        with database.session_scope() as session:
+            assert session.execute(select(Finding)).scalars().all() == []
     finally:
         database.dispose()
 

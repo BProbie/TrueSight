@@ -13,6 +13,40 @@
 
 import { ApiError, type ApiErrorBody } from './types';
 
+/** 接口前缀（同源 `/api/v1`）。 */
+export const API_BASE = '/api/v1';
+
+/**
+ * 拼接一个可直接访问的接口地址（导出下载用）。
+ *
+ * 导出接口返回的是附件（`Content-Disposition: attachment`），走浏览器原生下载
+ * 才能拿到文件名与进度，因此这里不做 `fetch`，只拼 URL。
+ */
+export function apiUrl(
+  path: string,
+  params?: Record<string, string | number | undefined | null>,
+): string {
+  const url = new URL(
+    `${API_BASE}${path}`,
+    globalThis.location?.origin ?? 'http://localhost',
+  );
+  for (const [key, value] of Object.entries(params ?? {})) {
+    if (value === undefined || value === null || value === '') continue;
+    url.searchParams.set(key, String(value));
+  }
+  return url.toString();
+}
+
+/** 触发一次浏览器下载（用于导出接口）。 */
+export function downloadFile(url: string): void {
+  const link = document.createElement('a');
+  link.href = url;
+  link.rel = 'noopener';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+}
+
 export interface ApiClientOptions {
   /** 接口前缀，默认同源 `/api/v1`。 */
   baseUrl?: string;
@@ -25,7 +59,7 @@ export class ApiClient {
   private readonly fetchImpl: typeof fetch;
 
   constructor(options: ApiClientOptions = {}) {
-    this.baseUrl = (options.baseUrl ?? '/api/v1').replace(/\/$/, '');
+    this.baseUrl = (options.baseUrl ?? API_BASE).replace(/\/$/, '');
     this.fetchImpl = options.fetchImpl ?? fetch.bind(globalThis);
   }
 

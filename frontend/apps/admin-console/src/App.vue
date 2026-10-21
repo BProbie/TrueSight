@@ -5,7 +5,7 @@
  * 页签顺序与后端 `/api/v1/admin/home` 返回的 `sequence` 一致，
  * 避免前后端对「页面有哪些、叫什么」产生分歧。
  *
- * 为什么改成侧栏：七页平铺在顶部时，页面一长就找不到当前位置；
+ * 为什么改成侧栏：八页平铺在顶部时，页面一长就找不到当前位置；
  * 侧栏把「我在哪 / 还能去哪」固定在视野内，主区只承载当前页的内容。
  */
 import { computed, onMounted, ref } from 'vue';
@@ -25,6 +25,7 @@ import LogsView from './views/LogsView.vue';
 import ModelsView from './views/ModelsView.vue';
 import ServicesView from './views/ServicesView.vue';
 import SettingsView from './views/SettingsView.vue';
+import StorageView from './views/StorageView.vue';
 import UpdatesView from './views/UpdatesView.vue';
 
 const tabs: { key: PageKey; label: string; hint: string }[] = [
@@ -34,6 +35,7 @@ const tabs: { key: PageKey; label: string; hint: string }[] = [
   { key: 'lists', label: '名单', hint: '资产与黑白名单' },
   { key: 'settings', label: '设置', hint: '参数调优' },
   { key: 'logs', label: '日志', hint: '命中与导出' },
+  { key: 'storage', label: '存储', hint: '空间与清理' },
   { key: 'updates', label: '更新', hint: '版本与自检' },
 ];
 
@@ -41,6 +43,7 @@ const active = activePage;
 const currentTab = computed(() => tabs.find((tab) => tab.key === active.value) ?? tabs[0]);
 
 const overview = ref<HomeOverview | null>(null);
+const logoFlash = ref(false);
 
 async function loadOverview() {
   try {
@@ -136,18 +139,34 @@ function switchTo(key: PageKey) {
   navigate(key);
   loadOverview();
 }
+
+/** 点击 Logo：先抖一下作为反馈，再回到首页。 */
+function goHome() {
+  navigate('home');
+  loadOverview();
+  logoFlash.value = true;
+  globalThis.setTimeout(() => {
+    logoFlash.value = false;
+  }, 380);
+}
 </script>
 
 <template>
   <div class="admin-shell" :style="{ '--sidebar-width': `${sidebarWidth}px` }">
     <aside class="admin-sidebar">
-      <div class="brand">
+      <button
+        class="brand"
+        :class="{ flash: logoFlash }"
+        type="button"
+        title="返回首页"
+        @click="goHome"
+      >
         <div class="brand-mark">T</div>
         <div>
           <h1>TrueSight</h1>
           <p>明鉴 · 本地管理后台</p>
         </div>
-      </div>
+      </button>
 
       <nav class="side-nav">
         <button
@@ -217,6 +236,7 @@ function switchTo(key: PageKey) {
       <ListsView v-else-if="active === 'lists'" />
       <SettingsView v-else-if="active === 'settings'" />
       <LogsView v-else-if="active === 'logs'" />
+      <StorageView v-else-if="active === 'storage'" />
       <UpdatesView v-else />
     </main>
   </div>

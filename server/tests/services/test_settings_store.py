@@ -69,6 +69,9 @@ def test_whitelist_covers_the_documented_switches() -> None:
         "abuse.burst",
         "abuse.suspicious_delay_ms_min",
         "abuse.suspicious_delay_ms_max",
+        "report.human_verify_ttl_seconds",
+        "ui.findings_page_size",
+        "ui.log_page_size",
     } <= keys
     # 每个键的路径必须真的能在设置对象上解析出来
     settings = make_settings()
@@ -130,6 +133,40 @@ def test_float_setting_accepts_decimal_and_rounds(store: SettingsStore) -> None:
         store.apply({"crawler.timeout_seconds": "abc"})
     with pytest.raises(InputError):
         store.apply({"crawler.timeout_seconds": 500})
+
+
+def test_report_verification_ttl_is_configurable(store: SettingsStore) -> None:
+    """举报人机验证票据有效期可调，且与跳转续行票据互不影响。"""
+    view = store.apply({"report.human_verify_ttl_seconds": 600})[0]
+
+    assert view.scope == "report"
+    assert view.unit == "秒"
+    assert view.value == 600
+    assert store.settings.report.human_verify_ttl_seconds == 600
+    assert store.settings.goto.ticket_ttl_seconds == 300  # 跳转续行票据不受影响
+
+    with pytest.raises(InputError):
+        store.apply({"report.human_verify_ttl_seconds": 10})
+    with pytest.raises(InputError):
+        store.apply({"report.human_verify_ttl_seconds": 7200})
+
+
+def test_ui_page_sizes_are_configurable(store: SettingsStore) -> None:
+    """列表每页条数可调：默认 10，范围 5–200，保存后立即写回进程设置。"""
+    assert store.settings.ui.findings_page_size == 10
+    assert store.settings.ui.log_page_size == 10
+
+    views = store.apply({"ui.findings_page_size": 50, "ui.log_page_size": 25})
+    assert {view.scope for view in views} == {"ui"}
+    assert {view.value for view in views} == {50, 25}
+    assert store.settings.ui.findings_page_size == 50
+    assert store.settings.ui.log_page_size == 25
+
+    for key in ("ui.findings_page_size", "ui.log_page_size"):
+        with pytest.raises(InputError):
+            store.apply({key: 4})
+        with pytest.raises(InputError):
+            store.apply({key: 201})
 
 
 def test_delay_range_is_validated_across_fields(store: SettingsStore) -> None:

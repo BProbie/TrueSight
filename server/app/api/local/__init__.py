@@ -1,6 +1,6 @@
 """本地管理后台的页面路由。
 
-七个页面各占一个模块，前缀统一为 ``/api/v1/admin``：
+八个页面各占一个模块，前缀统一为 ``/api/v1/admin``：
 
 * :mod:`app.api.local.home` —— 首页（态势总览）
 * :mod:`app.api.local.services` —— 服务（开关、能力健康、立即执行任务）
@@ -8,6 +8,7 @@
 * :mod:`app.api.local.lists` —— 名单（受保护资产与黑白名单）
 * :mod:`app.api.local.settings` —— 设置（白名单参数）
 * :mod:`app.api.local.logs` —— 日志（命中、任务、审计、举报留痕）
+* :mod:`app.api.local.storage` —— 存储（占用统计、打开目录、清理）
 * :mod:`app.api.local.updates` —— 更新与自检
 
 **只在 ``local`` 模式下挂载**（见 :func:`app.api.router.build_api_router`）：
@@ -25,6 +26,7 @@ from app.api.local import (
     models,
     services,
     settings,
+    storage,
     updates,
 )
 
@@ -36,6 +38,7 @@ PAGE_ROUTERS: tuple[APIRouter, ...] = (
     lists.router,
     settings.router,
     logs.router,
+    storage.router,
     updates.router,
 )
 

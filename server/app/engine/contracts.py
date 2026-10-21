@@ -57,6 +57,8 @@ class SiteAssessment:
     executed_capabilities: tuple[str, ...] = ()
     #: 因不可用被跳过的能力（降级证据）。
     skipped_capabilities: tuple[str, ...] = ()
+    #: 页面内容是否可访问（取得 2xx 响应）。``None`` 表示本次未尝试抓取。
+    content_accessible: bool | None = None
 
     @property
     def degraded(self) -> bool:

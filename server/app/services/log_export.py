@@ -35,7 +35,7 @@ class ExportColumn:
     label: str
 
 
-#: 每类日志允许导出的字段（白名单）。
+#: 每类日志（以及命中记录）允许导出的字段（白名单）。
 #:
 #: 刻意不包含：任务 ``payload``、举报 ``request_body``、审计 ``detail``、
 #: 投稿 ``auto_verdict`` —— 这些字段可能含原始输入，导出即放大泄露面。
@@ -53,6 +53,22 @@ EXPORT_COLUMNS: dict[str, tuple[ExportColumn, ...]] = {
         ExportColumn("created_at", "创建时间"),
         ExportColumn("started_at", "开始时间"),
         ExportColumn("finished_at", "结束时间"),
+    ),
+    "findings": (
+        ExportColumn("id", "ID"),
+        ExportColumn("domain", "域名"),
+        ExportColumn("url", "URL"),
+        ExportColumn("protected_asset", "所属资产"),
+        ExportColumn("source", "来源"),
+        ExportColumn("status", "状态"),
+        ExportColumn("risk_level", "风险等级"),
+        ExportColumn("intent", "意图"),
+        ExportColumn("score", "分数"),
+        ExportColumn("content_accessible", "页面可访问"),
+        ExportColumn("first_seen_at", "首次发现"),
+        ExportColumn("last_seen_at", "最近发现"),
+        ExportColumn("reviewed_at", "审核时间"),
+        ExportColumn("reviewed_by", "审核人"),
     ),
     "audit": (
         ExportColumn("id", "ID"),

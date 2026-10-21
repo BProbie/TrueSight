@@ -48,6 +48,12 @@
    TOCTOU 窗口（校验时的 A 记录与连接时的可能不同）。彻底消除需要自定义 transport
    做 IP 固定，已通过 `SsrfGuard.assert_allowed` 回传解析结果预留了接口。
 
+命中记录会保存 `content_accessible`：`true` 表示取得 2xx 响应（页面内容可访问），
+`false` 表示本次抓取失败，`null` 表示未尝试抓取（如白名单短路）。抓取失败时，
+说明按 robots 拒绝、4xx/5xx、连接超时、SSRF 拦截分别给出具体原因，不再统一显示
+「页面抓取失败」；响应头 `charset=""` 等畸形值按「可访问但编码不规范」处理，
+并会在缺失字符集时读取页面 `<meta charset>`。
+
 ## 四、评分与结论：怎么把各路信号合成一个数
 
 加权合成（`app/engine/scoring`），权重是**证据强度**而非「理由条数」：

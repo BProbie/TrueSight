@@ -83,6 +83,7 @@ class FindingRecorder:
                     domain=domain,
                     url=url,
                     protected_asset=protected_asset,
+                    content_accessible=assessment.content_accessible,
                     source=source,
                     status=default_status_for(assessment.score),
                     risk_level=assessment.risk_level,
@@ -97,6 +98,9 @@ class FindingRecorder:
             else:
                 finding.last_seen_at = moment
                 finding.url = url or finding.url
+                if assessment.content_accessible is not None:
+                    # 记录最近一次「页面是否可访问」的成功观测；未抓取（None）不覆盖历史。
+                    finding.content_accessible = assessment.content_accessible
                 if protected_asset:
                     finding.protected_asset = protected_asset
                 # 只升不降：已有结论更强时保留原结论，避免被低分再次发现覆盖。

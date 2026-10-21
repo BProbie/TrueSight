@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -63,7 +64,7 @@ from app.services.findings import FindingRecorder
 from app.services.lists import ListRepository
 from app.services.settings_store import SettingsStore
 from app.utils.ssrf import SsrfGuard
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 API_KEY = "sk-secret-value-1234567890"
 
@@ -830,6 +831,100 @@ def test_finding_detail_rejects_unknown_id(database: Database) -> None:
         make_admin(database).finding_detail(123)
 
 
+def test_findings_page_filters_and_reports_total(database: Database) -> None:
+    """分页要给出**过滤后的总数**，否则前端无法算页数。"""
+    _add_finding(database, domain="a.example")
+    _add_finding(database, domain="b.example", status=FindingStatus.CONFIRMED)
+    _add_finding(database, domain="c.test")
+    admin = make_admin(database)
+
+    page = admin.findings_page(limit=2)
+    assert page["total"] == 3
+    assert len(page["items"]) == 2
+    assert page["limit"] == 2
+
+    second = admin.findings_page(limit=2, offset=2)
+    assert len(second["items"]) == 1
+
+    confirmed = admin.findings_page(status=FindingStatus.CONFIRMED)
+    assert confirmed["total"] == 1
+    assert confirmed["items"][0]["domain"] == "b.example"
+
+    by_risk = admin.findings_page(risk_level=RiskLevel.HIGH)
+    assert by_risk["total"] == 3
+
+    by_source = admin.findings_page(source=FindingSource.REPORT)
+    assert by_source["total"] == 3
+
+    matched = admin.findings_page(keyword="a.EXAMPLE")
+    assert matched["total"] == 1
+    assert matched["items"][0]["domain"] == "a.example"
+
+    recent = admin.findings_page(window_days=1)
+    assert recent["total"] == 3
+
+    with pytest.raises(InputError):
+        admin.findings_page(window_days=0)
+
+
+def test_clear_findings_removes_records_evidence_and_files(
+    database: Database, tmp_path: Any
+) -> None:
+    """清空要连证据文件一起删，并保留「投稿/留痕」记录（只置空外键）。"""
+    settings = make_settings()
+    admin = AdminService(
+        settings=settings,
+        database=database,
+        security=SecurityServices.from_settings(settings),
+        lists=ListRepository(database),
+        recorder=FindingRecorder(database),
+        capability_registry=CapabilityRegistry(),
+        settings_store=SettingsStore(settings=settings, database=database),
+    )
+    finding_id = _add_finding(database)
+    with database.session_scope() as session:
+        fingerprint = session.execute(select(Finding.fingerprint)).scalar_one()
+        session.add(
+            FindingEvidence(
+                finding_id=finding_id,
+                kind="html",
+                relative_path=f"{fingerprint}/page.html",
+                sha256="a" * 64,
+                size_bytes=10,
+            )
+        )
+        session.add(
+            ReportSubmission(
+                target_domain="fake.example", submitter_hash="c" * 64, finding_id=finding_id
+            )
+        )
+        session.add(AbuseReportRecord(channel="dry_run", status="dry_run", finding_id=finding_id))
+
+    evidence_dir = settings.data_path("evidence") / str(fingerprint)
+    evidence_dir.mkdir(parents=True, exist_ok=True)
+    (evidence_dir / "page.html").write_text("x", encoding="utf-8")
+
+    result = admin.clear_findings(client_key="c1")
+
+    assert result["deleted"] == 1
+    assert result["evidence_rows"] == 1
+    assert result["evidence_dirs_removed"] == 1
+    assert result["evidence_dirs_failed"] == 0
+    assert not evidence_dir.exists()
+    assert admin.findings() == []
+
+    with database.session_scope() as session:
+        assert session.execute(select(func.count()).select_from(FindingEvidence)).scalar_one() == 0
+        submission = session.execute(select(ReportSubmission)).scalar_one()
+        assert submission.finding_id is None  # 投稿保留，只是不再指向已删命中
+        record = session.execute(select(AbuseReportRecord)).scalar_one()
+        assert record.finding_id is None
+
+    audit = _audit_rows(database)[-1]
+    assert audit.action == "finding.clear"
+    assert audit.detail["deleted"] == 1
+
+
 def test_review_finding_updates_status(database: Database) -> None:
     finding_id = _add_finding(database)
     admin = make_admin(database)
@@ -937,6 +1032,58 @@ def test_logs_reject_unknown_kind(database: Database) -> None:
         make_admin(database).logs(kind="whatever")
 
 
+def test_logs_page_supports_filters_and_pagination(database: Database) -> None:
+    admin = make_admin(database)
+    admin.add_asset(value="example.com", client_key="c")
+    with database.session_scope() as session:
+        session.add(TaskRecord(kind=TaskKind.FORENSICS, status=TaskStatus.SUCCEEDED))
+        session.add(
+            TaskRecord(kind=TaskKind.FORENSICS, status=TaskStatus.FAILED, target_value="a.test")
+        )
+        session.add(TaskRecord(kind=TaskKind.TYPOSQUAT_SCAN, status=TaskStatus.SKIPPED))
+        session.add(AbuseReportRecord(channel="dry_run", status="dry_run", response_summary="演练"))
+        session.add(AbuseReportRecord(channel="webhook", status="submitted"))
+
+    tasks = admin.logs_page(kind="tasks")
+    assert tasks["total"] == 3
+    assert len(tasks["items"]) == 3
+
+    paged = admin.logs_page(kind="tasks", limit=2, offset=0)
+    assert len(paged["items"]) == 2 and paged["total"] == 3
+
+    failed = admin.logs_page(kind="tasks", status="failed")
+    assert failed["total"] == 1
+    assert failed["items"][0]["target_value"] == "a.test"
+
+    by_keyword = admin.logs_page(kind="tasks", keyword="A.TEST")
+    assert by_keyword["total"] == 1
+
+    recent = admin.logs_page(kind="tasks", window_days=1)
+    assert recent["total"] == 3
+
+    audit = admin.logs_page(kind="audit", action="asset.create")
+    assert audit["total"] == 1
+    assert audit["items"][0]["action"] == ACTION_ASSET_CREATE
+
+    abuse = admin.logs_page(kind="abuse", channel="webhook")
+    assert abuse["total"] == 1
+
+    submissions = admin.logs_page(kind="submissions", status="received")
+    assert submissions["total"] == 0
+
+
+def test_logs_page_rejects_invalid_enum_filter(database: Database) -> None:
+    """过滤值写错要报 400，而不是静默返回空列表。"""
+    admin = make_admin(database)
+
+    with pytest.raises(InputError):
+        admin.logs_page(kind="tasks", status="nope")
+    with pytest.raises(InputError):
+        admin.logs_page(kind="submissions", status="nope")
+    with pytest.raises(InputError):
+        admin.logs_page(kind="tasks", window_days=0)
+
+
 def test_export_logs_projects_away_raw_input_and_audits(database: Database) -> None:
     """导出不是「原样下载」：原始入参绝不出现，且导出动作本身要留审计。"""
     admin = make_admin(database)
@@ -990,6 +1137,43 @@ def test_export_logs_rejects_unknown_kind_or_format(database: Database) -> None:
         admin.export_logs(kind="tasks", fmt="xml")
 
 
+def test_export_logs_honours_filters_and_records_them(database: Database) -> None:
+    admin = make_admin(database)
+    with database.session_scope() as session:
+        session.add(TaskRecord(kind=TaskKind.FORENSICS, status=TaskStatus.SUCCEEDED))
+        session.add(
+            TaskRecord(kind=TaskKind.FORENSICS, status=TaskStatus.FAILED, target_value="old.test")
+        )
+
+    only_failed = admin.export_logs(kind="tasks", fmt="csv", status="failed")
+
+    assert only_failed["rows"] == 1
+    assert "old.test" in only_failed["content"]
+
+    detail = _audit_rows(database)[-1].detail
+    assert detail["filters"] == {"status": "failed"}
+    assert "filters" in detail and "keyword" not in detail["filters"]
+
+    with_keyword = admin.export_logs(kind="tasks", fmt="json", keyword="old")
+    assert with_keyword["rows"] == 1
+    # 关键词原文不写进审计，只记长度
+    assert _audit_rows(database)[-1].detail["filters"]["keyword_chars"] == 3
+
+
+def test_export_findings_projects_and_audits(database: Database) -> None:
+    _add_finding(database, domain="fake.example")
+    admin = make_admin(database)
+
+    outcome = admin.export_findings(fmt="csv", window_days=7, keyword="fake")
+
+    assert outcome["rows"] == 1
+    assert outcome["filename"].startswith("truesight-findings-")
+    assert "fake.example" in outcome["content"]
+    assert "report_markdown" not in outcome["content"]  # 报告正文不导出
+    detail = _audit_rows(database)[-1].detail
+    assert detail["filters"]["window_days"] == 7
+
+
 def test_task_view_exposes_steps(database: Database) -> None:
     with database.session_scope() as session:
         session.add(
@@ -1040,6 +1224,49 @@ def test_updates_page_reports_environment(database: Database) -> None:
     assert payload["evidence"]["path"]
     assert any(item["name"] == "运行模式" for item in payload["checks"])
     assert payload["notes"]
+
+
+# ---------------------------------------------------------------------------
+# 存储
+# ---------------------------------------------------------------------------
+
+
+def test_open_folder_prefers_explorer_on_windows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Windows 上直接启动资源管理器，避免 ShellExecute 返回成功但窗口不出现。"""
+    import app.services.admin as admin_module
+
+    calls: list[list[str]] = []
+    monkeypatch.setattr(admin_module.sys, "platform", "win32")
+    monkeypatch.setattr(
+        admin_module.subprocess, "Popen", lambda command: calls.append(list(command))
+    )
+
+    admin_module._open_folder(tmp_path)
+
+    assert calls == [["explorer.exe", str(tmp_path)]]
+
+
+def test_open_folder_falls_back_to_startfile_when_explorer_missing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """explorer 不可用时退回 os.startfile；失败信息仍由调用方转成可读提示。"""
+    import app.services.admin as admin_module
+
+    def refuse(_command: list[str]) -> None:
+        raise OSError("explorer 不可用")
+
+    opened: list[str] = []
+    monkeypatch.setattr(admin_module.sys, "platform", "win32")
+    monkeypatch.setattr(admin_module.subprocess, "Popen", refuse)
+    monkeypatch.setattr(
+        admin_module.os, "startfile", lambda target: opened.append(target), raising=False
+    )
+
+    admin_module._open_folder(tmp_path)
+
+    assert opened == [str(tmp_path)]
 
 
 def test_updates_self_check_flags_the_placeholder_secret(database: Database) -> None:

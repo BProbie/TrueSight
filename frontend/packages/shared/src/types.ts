@@ -37,6 +37,29 @@ export interface Page<T> {
   total: number;
 }
 
+/** 分页信封（`total` 是**过滤后**的总数，用于计算页数）。 */
+export interface Paged<T> extends Page<T> {
+  limit: number;
+  offset: number;
+}
+
+export interface LogPage<T> extends Paged<T> {
+  kind: string;
+  kinds?: string[];
+}
+
+/** 日志导出的可选范围（前端导出面板用）。 */
+export interface ExportOptions {
+  format: 'csv' | 'json';
+  /** 只导出最近 N 天；不传表示不限。 */
+  days?: number;
+  limit?: number;
+  status?: string;
+  action?: string;
+  channel?: string;
+  keyword?: string;
+}
+
 // ---------------------------------------------------------------------------
 // 公网侧
 // ---------------------------------------------------------------------------
@@ -240,6 +263,8 @@ export interface FindingView {
   risk_level: string;
   intent: string;
   score: number;
+  /** 页面内容是否可访问：true 取得 2xx；false 抓取失败；null 未尝试抓取。 */
+  content_accessible: boolean | null;
   reasons: string[];
   fingerprint: string;
   has_report: boolean;
@@ -329,4 +354,35 @@ export interface UpdatesView {
   evidence: { files: number; bytes: number; path: string };
   checks: { name: string; ok: boolean; detail: string }[];
   notes: string[];
+}
+
+/** 「存储」页：数据目录各子目录占用与磁盘余量。 */
+export interface StorageScope {
+  key: string;
+  label: string;
+  path: string;
+  files: number;
+  bytes: number;
+  /** 是否允许在界面上清理（仅日志与运行时临时文件为 true）。 */
+  cleanable: boolean;
+}
+
+export interface StorageStats {
+  data_dir: string;
+  total: { files: number; bytes: number };
+  scopes: StorageScope[];
+  disk: { path: string; total_bytes: number; used_bytes: number; free_bytes: number };
+  rows: Record<string, number>;
+  cleanable: string[];
+}
+
+export interface StorageActionResult {
+  target: string;
+  path: string;
+  opened?: boolean;
+  message?: string;
+  deleted?: number;
+  bytes_freed?: number;
+  failed?: number;
+  errors?: string[];
 }

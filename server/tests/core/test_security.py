@@ -306,6 +306,22 @@ def test_human_verifier_rejects_expired(
     assert verifier.verify(token, "1.2.3.4") is False
 
 
+def test_human_verifier_ttl_provider_applies_without_restart(
+    ticket_signer: TicketSigner, ticket_clock: FakeClock
+) -> None:
+    """设置页调整票据有效期后，下一次签发立即使用新值。"""
+    ttl = {"value": 30}
+    verifier = HumanVerifier(ticket_signer, ttl=30, ttl_provider=lambda: ttl["value"])
+    stale = verifier.issue("1.2.3.4")
+    ticket_clock.advance(31)
+    assert verifier.verify(stale, "1.2.3.4") is False
+
+    ttl["value"] = 120
+    fresh = verifier.issue("1.2.3.4")
+    ticket_clock.advance(60)
+    assert verifier.verify(fresh, "1.2.3.4") is True
+
+
 def test_human_verifier_require_raises(ticket_signer: TicketSigner) -> None:
     verifier = HumanVerifier(ticket_signer)
     with pytest.raises(HumanVerifyRequiredError):

@@ -8,7 +8,15 @@
  */
 import { ref } from 'vue';
 
-export type PageKey = 'home' | 'services' | 'models' | 'lists' | 'settings' | 'logs' | 'updates';
+export type PageKey =
+  | 'home'
+  | 'services'
+  | 'models'
+  | 'lists'
+  | 'settings'
+  | 'logs'
+  | 'storage'
+  | 'updates';
 
 export const PAGE_KEYS: PageKey[] = [
   'home',
@@ -17,6 +25,7 @@ export const PAGE_KEYS: PageKey[] = [
   'lists',
   'settings',
   'logs',
+  'storage',
   'updates',
 ];
 

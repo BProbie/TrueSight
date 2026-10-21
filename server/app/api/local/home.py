@@ -16,6 +16,7 @@ PAGE_SEQUENCE: tuple[str, ...] = (
     "lists",
     "settings",
     "logs",
+    "storage",
     "updates",
 )
 

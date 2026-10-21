@@ -169,6 +169,10 @@ class Finding(Base, TimestampMixin):
     domain: Mapped[str] = mapped_column(String(255), nullable=False)
     url: Mapped[str] = mapped_column(String(1024), default="")
     protected_asset: Mapped[str] = mapped_column(String(255), default="", index=True)
+    #: 页面内容是否可访问（取得 2xx 响应）。``None`` 表示未尝试抓取（如命中白名单短路）。
+    content_accessible: Mapped[bool | None] = mapped_column(
+        Boolean, nullable=True, default=None, index=True
+    )
 
     source: Mapped[FindingSource] = str_enum(FindingSource, nullable=False, index=True)
     status: Mapped[FindingStatus] = str_enum(FindingStatus, default=FindingStatus.NEW, index=True)

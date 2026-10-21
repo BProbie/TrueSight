@@ -363,18 +363,32 @@ class HumanVerifier:
 
     KIND = "human"
 
-    def __init__(self, signer: TicketSigner, *, ttl: int = 300) -> None:
+    def __init__(
+        self,
+        signer: TicketSigner,
+        *,
+        ttl: int = 300,
+        ttl_provider: Callable[[], int] | None = None,
+    ) -> None:
         if ttl < 1:
             raise InputError("ttl 必须 >= 1")
         self._signer = signer
         self._ttl = ttl
+        # 票据有效期可在管理后台调整：每次签发时读取当前值，无需重启进程。
+        self._ttl_provider = ttl_provider
 
     def issue(self, subject: str, *, extra: Mapping[str, Any] | None = None) -> str:
         """为某个主体（通常是 IP 或会话标识）签发挑战票据。"""
         if not subject:
             raise InputError("subject 不能为空")
         data = {"sub": subject, **dict(extra or {})}
-        return self._signer.issue(self.KIND, data, ttl=self._ttl)
+        return self._signer.issue(self.KIND, data, ttl=self._current_ttl())
+
+    def _current_ttl(self) -> int:
+        """当前生效的票据有效期（毫秒级设置变更无需重启）。"""
+        if self._ttl_provider is None:
+            return self._ttl
+        return max(1, int(self._ttl_provider()))
 
     def verify(self, token: str, subject: str) -> bool:
         """校验挑战票据；任何异常一律判定为不通过。"""
@@ -471,7 +485,11 @@ class SecurityServices:
         return cls(
             signer=signer,
             tickets=tickets,
-            human=HumanVerifier(tickets, ttl=settings.goto.ticket_ttl_seconds),
+            human=HumanVerifier(
+                tickets,
+                ttl=settings.report.human_verify_ttl_seconds,
+                ttl_provider=lambda: settings.report.human_verify_ttl_seconds,
+            ),
             rate_limiter=TokenBucketRateLimiter(
                 rate_per_minute=settings.abuse.rate_per_minute,
                 burst=settings.abuse.burst,

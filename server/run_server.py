@@ -19,6 +19,7 @@ import webbrowser
 from collections.abc import Sequence
 
 import uvicorn
+
 from app import RELEASE_STAGE, __version__
 from app.core.config import Settings
 from app.main import create_app

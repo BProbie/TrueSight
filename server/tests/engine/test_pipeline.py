@@ -17,7 +17,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from app.core.degradation import Capability, CapabilityRegistry
-from app.core.errors import StorageError, UpstreamError
+from app.core.errors import (
+    CrawlDeniedError,
+    SsrfBlockedError,
+    StorageError,
+    UpstreamError,
+    UpstreamRejectedError,
+)
 from app.db.enums import Intent, RiskLevel
 from app.engine.analyzers.ssl_icp import IcpRecord, TlsInfo
 from app.engine.contracts import Verdict
@@ -275,8 +281,28 @@ async def test_crawl_failure_degrades_without_aborting() -> None:
     assert result.verdict is Verdict.SAFE
     assert {"crawler", "text_semantic"} <= set(result.skipped_capabilities)
     assert "crawler" not in result.executed_capabilities
-    assert any("抓取失败" in reason for reason in result.reasons)
+    assert any("连接失败或超时" in reason for reason in result.reasons)
     assert any("未做文本语义分析" in reason for reason in result.reasons)
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (CrawlDeniedError("robots 不允许"), "robots.txt"),
+        (UpstreamRejectedError("403", detail={"status_code": 403}), "HTTP 403"),
+        (SsrfBlockedError("内网地址"), "安全策略拦截"),
+        (UpstreamError("超时"), "连接失败或超时"),
+    ],
+)
+async def test_crawl_failure_reason_matches_the_actual_cause(
+    error: Exception, expected: str
+) -> None:
+    """不同的抓取失败必须给出不同说明，不能再统一显示「页面抓取失败」。"""
+    assessor = build(**{**FULL_DEPS, "fetcher": make_fetcher(error=error)})  # type: ignore[arg-type]
+    result = await assess(assessor)
+
+    assert any(expected in reason for reason in result.reasons)
+    assert not any("页面抓取失败" in reason for reason in result.reasons)
 
 
 async def test_tls_failure_is_not_treated_as_forged_certificate() -> None:

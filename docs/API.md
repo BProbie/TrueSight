@@ -188,7 +188,7 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 | PUT | `/api/v1/admin/settings` | `{values: {key: value}}`，**先全量校验再落库**，任一项非法则整批拒绝 |
 | POST | `/api/v1/admin/settings/reset?confirm=true` | 恢复全部可调设置到部署基线（启动时的 `.env` / 代码默认值）。必须显式 `confirm=true`；只清除参数覆盖，**不删除**资产、名单、模型供应商与日志；写 `settings.reset` 审计 |
 
-可改的键是白名单（共 26 项，按 `scope` 分组）：
+可改的键是白名单（共 29 项，按 `scope` 分组）：
 
 * `basic`：`protection_level`、`goto.decision_timeout_ms`、`goto.max_redirect_hops`、
   `goto.ticket_ttl_seconds`、`goto.human_verify_from_level`；
@@ -196,7 +196,11 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 * `crawler`：`crawler.respect_robots`、`crawler.max_body_bytes`、`crawler.timeout_seconds`；
 * `schedule`：五个任务间隔、`schedule.task_timeout_seconds` 与三个单轮上限
   （`max_probe_per_scan / max_findings_per_run / max_assessments_per_run`）；
-* `abuse`：`rate_per_minute`、`burst`、`suspicious_delay_ms_min/max`。
+* `abuse`：`rate_per_minute`、`burst`、`suspicious_delay_ms_min/max`；
+* `report`：`report.human_verify_ttl_seconds`（举报人机验证票据有效期，30–3600 秒）。
+  与 `goto.ticket_ttl_seconds` 相互独立；每次签发时读取当前值，保存后立即生效。
+* `ui`：`ui.findings_page_size`、`ui.log_page_size`（列表每页条数，5–200，默认 10）。
+  日志页在加载时读取；保存后回到日志页点「刷新」即按新条数分页。
 
 保存 `schedule.*` 后：`schedule.enabled` 负责启停调度器，其余键在调度器运行时**立即按新间隔重建任务**。
 `crawler.timeout_seconds / abuse.rate_per_minute / abuse.burst` 由客户端在构造时固定，
@@ -207,16 +211,18 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/v1/admin/logs/{kind}` | `kind` ∈ `tasks / audit / abuse / submissions`；`limit` ≤ 500 |
-| GET | `/api/v1/admin/logs/{kind}/export` | 导出日志：`format=csv｜json`（默认 csv）、`limit` ≤ 10000（默认 1000）。响应为附件下载 |
-| GET | `/api/v1/admin/findings` | 命中列表（`limit/offset/status`；**不含报告正文**） |
+| GET | `/api/v1/admin/logs/{kind}` | `kind` ∈ `tasks / audit / abuse / submissions`；支持 `limit/offset` 分页与 `status/action/channel/keyword/days` 过滤；`total` 为过滤后总数 |
+| GET | `/api/v1/admin/logs/{kind}/export` | 导出日志：`format=csv｜json`（默认 csv）、`limit` ≤ 10000（默认 1000），并支持与查询相同的 `status/action/channel/keyword/days` 过滤。响应为附件下载 |
+| GET | `/api/v1/admin/findings` | 命中列表：`limit/offset/status/risk_level/source/accessible/keyword/days/sort_by/sort_order`；`accessible` ∈ `true｜false`（`null` 表示未尝试抓取），`sort_by` ∈ `last_seen_at / first_seen_at / score / risk_level / domain`，`sort_order` ∈ `asc｜desc`；**不含报告正文**，`total` 为过滤后总数 |
+| GET | `/api/v1/admin/findings/export` | 导出命中记录：`format=csv｜json`、`limit` ≤ 10000，支持相同的筛选与排序参数 |
+| DELETE | `/api/v1/admin/findings?confirm=true` | 清空全部命中记录、证据索引与证据文件（不可恢复，必须显式确认；投稿与举报留痕保留但解除关联） |
 | GET | `/api/v1/admin/findings/{id}` | 详情：`report_markdown`、评分因子、证据索引行 |
 | POST | `/api/v1/admin/findings/{id}/review` | `{decision: "confirmed"｜"dismissed"}` 人工审核 |
 | POST | `/api/v1/admin/findings/{id}/dispose` | `{collect_evidence?, create_report?, submit_abuse?, confirm_abuse?}` 重新处置（`confirm_abuse` 默认 `false`） |
 | GET | `/api/v1/admin/abuse` | 举报留痕（默认是演练记录） |
 | POST | `/api/v1/admin/abuse/{id}/confirm` | 人工确认后改用真实通道补发 |
 
-**日志导出的安全约束**：
+**日志 / 命中导出的安全约束**：
 
 * 只导出白名单列：任务 `payload`、举报 `request_body`、审计 `detail`、投稿 `auto_verdict`
   等可能含原始输入的字段**永不出现**；
@@ -224,6 +230,17 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 * 单次最多 10000 行，响应带 `Content-Disposition: attachment`、`X-Content-Type-Options: nosniff`
   与 `Cache-Control: no-store`；
 * 每次导出都会写一条 `log.export` 审计（类别、格式、行数、操作者、客户端指纹哈希）。
+
+### 存储
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/admin/storage` | 数据目录总量与分项占用（`db / evidence / logs / runtime`）、磁盘总量/已用/可用、主要表行数、可清理目录清单 |
+| POST | `/api/v1/admin/storage/open` | `{target}`，`target` ∈ `data / db / evidence / logs / runtime`；用系统文件管理器打开。无图形界面时返回 `opened=false` 与中文说明（不抛 500） |
+| POST | `/api/v1/admin/storage/clean` | `{target}`，**只允许** `logs / runtime`；返回 `deleted / bytes_freed / failed / errors`。数据库与证据目录不提供一键清理 |
+
+打开与清理都写审计（`storage.open` / `storage.clean`）；被进程占用而无法删除的文件
+会计入 `failed` 并回显文件名，不会静默忽略。
 
 ### 更新
 

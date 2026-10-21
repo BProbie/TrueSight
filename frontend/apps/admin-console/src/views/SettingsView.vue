@@ -25,7 +25,7 @@ const error = ref('');
 const notice = ref('');
 const busy = ref(false);
 
-/** 按后端给出的顺序分组（后端顺序已是「基础 → 服务 → 抓取 → 周期 → 反滥用」）。 */
+/** 按后端给出的顺序分组（后端顺序已是「基础 → 服务 → 抓取 → 周期 → 反滥用 → 举报与验证」）。 */
 const groups = computed<SettingGroup[]>(() => {
   const order: string[] = [];
   const grouped = new Map<string, SettingGroup>();
@@ -120,10 +120,24 @@ onMounted(load);
       </div>
       <div class="toolbar">
         <button class="ghost" type="button" @click="load">重新读取</button>
-        <button class="ghost danger" type="button" :disabled="busy" @click="resetAll">
+        <button
+          class="ghost danger"
+          :class="{ loading: busy }"
+          type="button"
+          :disabled="busy"
+          @click="resetAll"
+        >
           恢复默认
         </button>
-        <button class="primary" type="button" :disabled="busy" @click="save">保存全部</button>
+        <button
+          class="primary"
+          :class="{ loading: busy }"
+          type="button"
+          :disabled="busy"
+          @click="save"
+        >
+          保存全部
+        </button>
       </div>
     </div>
     <p v-if="error" class="bad">{{ error }}</p>

@@ -59,6 +59,8 @@
   --scrollbar-thumb: #334155;
   --toggle-off-bg: #1e293b;
   --toggle-off-knob: #94a3b8;
+  /* 深色背景用浅色描边的拖拽光标（原生 col-resize 在浅色下对比度不足）。 */
+  --resize-cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M9 6 3 12l6 6M15 6l6 6-6 6M12 3v18' fill='none' stroke='%23ffffff' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E") 12 12, col-resize;
 }
 
 :root[data-theme='light'] {
@@ -101,6 +103,8 @@
   --scrollbar-thumb: #c3cfdf;
   --toggle-off-bg: #e2e8f0;
   --toggle-off-knob: #94a3b8;
+  /* 浅色背景用深色描边的拖拽光标，避免白色系统光标与背景融在一起。 */
+  --resize-cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cpath d='M9 6 3 12l6 6M15 6l6 6-6 6M12 3v18' fill='none' stroke='%230f1e33' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E") 12 12, col-resize;
 }
 
 * {
@@ -221,6 +225,44 @@ a {
   display: flex;
   align-items: center;
   gap: var(--space-3);
+  width: 100%;
+  text-align: left;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 4px;
+  margin: -4px;
+  border-radius: 12px;
+  user-select: none;
+  transition:
+    background-color 0.15s ease,
+    transform 0.12s ease;
+}
+
+.brand:hover {
+  background: var(--ghost-hover-bg);
+}
+
+.brand:active {
+  transform: scale(0.98);
+}
+
+.brand.flash {
+  animation: brand-flash 0.36s ease;
+}
+
+@keyframes brand-flash {
+  0% {
+    transform: scale(1);
+  }
+  45% {
+    transform: scale(0.94);
+  }
+  100% {
+    transform: scale(1);
+  }
 }
 
 .brand-mark {
@@ -583,6 +625,41 @@ details.disclosure[open] > summary::after {
 
 button {
   font-family: inherit;
+}
+
+button.primary,
+button.ghost {
+  position: relative;
+  transition:
+    transform 0.12s ease,
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+
+button.primary:active,
+button.ghost:active {
+  transform: translateY(1px) scale(0.98);
+}
+
+button.primary.loading::before,
+button.ghost.loading::before {
+  content: '';
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 6px;
+  vertical-align: -2px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: ts-button-spin 0.7s linear infinite;
+}
+
+@keyframes ts-button-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 button.primary {
@@ -989,7 +1066,7 @@ pre.report {
   right: 0;
   width: 7px;
   height: 100%;
-  cursor: col-resize;
+  cursor: var(--resize-cursor);
   z-index: 5;
   touch-action: none;
 }
@@ -1004,22 +1081,268 @@ pre.report {
   transform: translateY(-50%);
   border-radius: 2px;
   background: var(--panel-border-strong);
-  opacity: 0;
-  transition: opacity 0.15s ease;
+  opacity: 0.55;
+  transition:
+    opacity 0.15s ease,
+    background-color 0.15s ease;
 }
 
 .admin-sidebar:hover .sidebar-resizer::after,
 .sidebar-resizer:focus-visible::after {
   opacity: 1;
+  background: var(--accent);
 }
 
 body.resizing {
-  cursor: col-resize;
+  cursor: var(--resize-cursor);
   user-select: none;
 }
 
 body.resizing * {
-  cursor: col-resize !important;
+  cursor: inherit !important;
+}
+
+/* -- 筛选与分页 --------------------------------------------------------- */
+
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: flex-end;
+  padding: var(--space-3);
+  margin-bottom: var(--space-3);
+  background: var(--panel-soft);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius-sm);
+}
+
+.filter-bar label {
+  flex: 1 1 160px;
+  margin: 0;
+}
+
+.filter-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.filter-actions > * {
+  flex: 0 0 auto;
+}
+
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--row-border);
+}
+
+.pagination-info {
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.pagination-info strong {
+  color: var(--text);
+}
+
+.pagination-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* -- 存储页 ------------------------------------------------------------- */
+
+.storage-path {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  align-items: baseline;
+  margin: var(--space-3) 0;
+  font-size: 12.5px;
+}
+
+.storage-path code {
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--input-bg);
+  border: 1px solid var(--panel-border);
+  color: var(--text);
+  word-break: break-all;
+}
+
+.usage {
+  margin-bottom: var(--space-3);
+}
+
+.usage-head {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  font-size: 12.5px;
+  margin-bottom: 6px;
+}
+
+.usage-track {
+  height: 8px;
+  border-radius: 999px;
+  background: var(--track-bg);
+  overflow: hidden;
+}
+
+.usage-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent), var(--accent-strong));
+  transition: width 240ms ease-out;
+}
+
+/* -- 命中详情（行内展开） ------------------------------------------------ */
+
+/* 固定表格布局：展开行里的长 URL / 报告 / 证据表不参与列宽计算，
+ * 否则每展开一条，上面各列的宽度都会重新分配（用户看到的「位置偏移」）。 */
+table.findings-table {
+  table-layout: fixed;
+}
+
+table.findings-table td {
+  overflow-wrap: anywhere;
+}
+
+tr.row-expanded > td {
+  background: var(--row-hover);
+}
+
+tr.detail-row > td {
+  padding: 0;
+  background: var(--disclosure-bg);
+  border-bottom: 1px solid var(--accent-border);
+}
+
+.inline-detail {
+  padding: var(--space-3) var(--space-4);
+  border-left: 2px solid var(--accent);
+  animation: detail-reveal 160ms ease-out;
+}
+
+@keyframes detail-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--space-3);
+  margin: 0 0 var(--space-3);
+}
+
+.detail-grid dt {
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 2px;
+}
+
+.detail-grid dd {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.detail-subtitle {
+  margin: var(--space-3) 0 var(--space-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+}
+
+table.compact th,
+table.compact td {
+  padding: 4px 8px;
+  font-size: 12.5px;
+}
+
+/* 结论依据：按分析层分组的小卡片，避免把多条理由挤成一段长文。
+ * 每类一列，窄屏自动折成一列；权重徽标只显示该层的实际加分。 */
+.reason-groups {
+  display: grid;
+  /* min() 保证窄屏时卡片不会撑出容器（260px 只是理想列宽）。 */
+  grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
+  gap: var(--space-2);
+  margin-bottom: var(--space-3);
+}
+
+.reason-group {
+  background: var(--input-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+}
+
+.reason-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.reason-group ul {
+  margin: 0;
+  padding-left: 16px;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.reason-group li + li {
+  margin-top: 2px;
+}
+
+/* 详情操作里的「打开网址」是链接而不是按钮（新标签页打开，不触发 fetch）。 */
+a.button-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--ghost-bg);
+  border: 1px solid var(--panel-border);
+  border-radius: 9px;
+  color: var(--text);
+  padding: 5px 10px;
+  font-size: 12px;
+  text-decoration: none;
+  transition:
+    border-color 0.15s ease,
+    background-color 0.15s ease;
+}
+
+a.button-link:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--ghost-hover-bg);
 }
 
 /* -- 滚动条 ------------------------------------------------------------- */

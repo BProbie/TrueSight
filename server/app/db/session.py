@@ -8,18 +8,19 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import Engine, create_engine, event
+from sqlalchemy import Engine, create_engine, event, inspect, text
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.core.config import Settings
 from app.core.errors import StorageError, TrueSightError
-from app.core.logging import get_logger
+from app.core.logging import get_logger, log_event
 from app.db.base import Base
 
 logger = get_logger(__name__)
@@ -86,9 +87,70 @@ class Database:
         return cls(create_engine_from_settings(settings, **overrides))
 
     def create_all(self) -> None:
-        """按 ORM 模型建表（开发与测试使用；生产走 Alembic）。"""
+        """按 ORM 模型建表，并给旧库补齐新增的可空列。
+
+        ``create_all`` 只建缺失的**表**，不会给已存在的表加列。单机部署正是靠它
+        建表，因此升级后新增字段（例如 ``findings.content_accessible``）在旧库上
+        缺失时，任何查询都会报 ``no such column``，并被归一化成 ``StorageError``，
+        表现为「每次扫描都失败 / 数据存储异常」。补齐是幂等的加法操作，
+        不改类型、不删列；非空列与破坏性变更仍需 Alembic。
+        """
         logger.info("创建数据库表结构")
         Base.metadata.create_all(self.engine)
+        self._add_missing_columns()
+
+    def _add_missing_columns(self) -> None:
+        """给已存在的表补上模型里新增的可空列及其索引（幂等）。"""
+        inspector = inspect(self.engine)
+        existing_tables = set(inspector.get_table_names())
+        missing: dict[str, list[Any]] = {}
+        for table in Base.metadata.sorted_tables:
+            if table.name not in existing_tables:
+                continue
+            present = {column["name"] for column in inspector.get_columns(table.name)}
+            gaps = [column for column in table.columns if column.name not in present]
+            if not gaps:
+                continue
+            unsafe = [column.name for column in gaps if not column.nullable]
+            if unsafe:
+                # 非空列无法安全地补到已有数据上，交回 Alembic 处理，但要留痕。
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "旧库缺少非空列，已跳过自动补齐",
+                    table=table.name,
+                    columns=unsafe,
+                )
+            safe = [column for column in gaps if column.nullable]
+            if safe:
+                missing[table.name] = safe
+
+        if not missing:
+            return
+
+        with self.engine.begin() as connection:
+            for table in Base.metadata.sorted_tables:
+                columns = missing.get(table.name)
+                if not columns:
+                    continue
+                for column in columns:
+                    ddl = (
+                        f'ALTER TABLE "{table.name}" ADD COLUMN "{column.name}" '
+                        f"{column.type.compile(dialect=self.engine.dialect)}"
+                    )
+                    connection.execute(text(ddl))
+                    log_event(
+                        logger,
+                        logging.INFO,
+                        "已为旧库补齐新增列",
+                        table=table.name,
+                        column=column.name,
+                    )
+                names = {column.name for column in columns}
+                for index in table.indexes:
+                    if names & {column.name for column in index.columns}:
+                        # checkfirst：重复启动不会因索引已存在而失败。
+                        index.create(bind=connection, checkfirst=True)
 
     def drop_all(self) -> None:
         """删除全部表（仅测试使用）。"""

@@ -24,6 +24,65 @@ const form = ref({
   models: '',
 });
 
+// 供应商编辑：行内展开，名称不可改（它是后端路由与审计里的稳定标识）。
+const editingName = ref('');
+const editForm = ref({
+  base_url: '',
+  api_key: '',
+  priority: 0,
+  notes: '',
+  enabled: true,
+  models: '',
+});
+
+function serializeModels(models: Record<string, string>): string {
+  return Object.entries(models)
+    .map(([key, value]) => `${key}=${value}`)
+    .join('\n');
+}
+
+function startEdit(provider: ModelsPage['providers'][number]) {
+  editingName.value = provider.name;
+  editForm.value = {
+    base_url: provider.base_url,
+    api_key: '',
+    priority: provider.priority,
+    notes: provider.notes,
+    enabled: provider.enabled,
+    models: serializeModels(provider.purpose_models),
+  };
+}
+
+function cancelEdit() {
+  editingName.value = '';
+}
+
+async function saveProvider() {
+  if (!editingName.value) return;
+  busy.value = true;
+  error.value = '';
+  notice.value = '';
+  try {
+    const payload: Record<string, unknown> = {
+      base_url: editForm.value.base_url.trim(),
+      priority: Number(editForm.value.priority) || 0,
+      notes: editForm.value.notes,
+      enabled: editForm.value.enabled,
+      purpose_models: parseModels(editForm.value.models),
+    };
+    // 留空表示不轮换密钥：显式不传字段，避免把遮蔽值当新密钥写回。
+    if (editForm.value.api_key) payload.api_key = editForm.value.api_key;
+    await api.put(`/admin/models/${encodeURIComponent(editingName.value)}`, payload);
+    notice.value = `已更新供应商：${editingName.value}`;
+    cancelEdit();
+  } catch (caught) {
+    error.value = caught instanceof ApiError ? caught.message : '更新失败';
+  } finally {
+    busy.value = false;
+    await load();
+  }
+}
+
 function parseModels(raw: string): Record<string, string> {
   const result: Record<string, string> = {};
   for (const line of raw.split('\n')) {
@@ -117,7 +176,13 @@ onMounted(load);
       </div>
       <div class="toolbar">
         <button class="ghost" type="button" @click="load">刷新</button>
-        <button class="primary" type="button" :disabled="busy" @click="reload">
+        <button
+          class="primary"
+          :class="{ loading: busy }"
+          type="button"
+          :disabled="busy"
+          @click="reload"
+        >
           重新装配
         </button>
       </div>
@@ -253,35 +318,100 @@ onMounted(load);
           </tr>
         </thead>
         <tbody>
-          <tr v-for="provider in page.providers" :key="provider.name">
-            <td>{{ provider.name }}</td>
-            <td class="muted">{{ provider.base_url }}</td>
-            <td class="muted">{{ provider.api_key || '—' }}</td>
-            <td>{{ provider.priority }}</td>
-            <td>
-              <span class="badge" :class="provider.enabled ? 'ok' : 'muted'">
-                {{ provider.enabled ? '启用' : '停用' }}
-              </span>
-            </td>
-            <td>
-              <button
-                class="ghost"
-                type="button"
-                :disabled="busy"
-                @click="toggleProvider(provider.name, !provider.enabled)"
-              >
-                {{ provider.enabled ? '停用' : '启用' }}
-              </button>
-              <button
-                class="ghost"
-                type="button"
-                :disabled="busy"
-                @click="removeProvider(provider.name)"
-              >
-                删除
-              </button>
-            </td>
-          </tr>
+          <template v-for="provider in page.providers" :key="provider.name">
+            <tr :class="{ 'row-expanded': editingName === provider.name }">
+              <td>
+                {{ provider.name }}
+                <div v-if="provider.notes" class="muted">{{ provider.notes }}</div>
+              </td>
+              <td class="muted">{{ provider.base_url }}</td>
+              <td class="muted">{{ provider.api_key || '—' }}</td>
+              <td>{{ provider.priority }}</td>
+              <td>
+                <span class="badge" :class="provider.enabled ? 'ok' : 'muted'">
+                  {{ provider.enabled ? '启用' : '停用' }}
+                </span>
+              </td>
+              <td>
+                <div class="toolbar">
+                  <button class="ghost small" type="button" :disabled="busy" @click="startEdit(provider)">
+                    {{ editingName === provider.name ? '编辑中' : '编辑' }}
+                  </button>
+                  <button
+                    class="ghost small"
+                    type="button"
+                    :disabled="busy"
+                    @click="toggleProvider(provider.name, !provider.enabled)"
+                  >
+                    {{ provider.enabled ? '停用' : '启用' }}
+                  </button>
+                  <button
+                    class="ghost small danger"
+                    type="button"
+                    :disabled="busy"
+                    @click="removeProvider(provider.name)"
+                  >
+                    删除
+                  </button>
+                </div>
+              </td>
+            </tr>
+            <tr v-if="editingName === provider.name" class="detail-row">
+              <td colspan="6">
+                <div class="inline-detail">
+                  <div class="form-grid">
+                    <label>
+                      <span>接口地址</span>
+                      <input v-model="editForm.base_url" type="url" />
+                    </label>
+                    <label>
+                      <span>API 密钥（留空表示不轮换）</span>
+                      <input
+                        v-model="editForm.api_key"
+                        type="password"
+                        placeholder="留空保持现有密钥"
+                        autocomplete="off"
+                      />
+                    </label>
+                    <label>
+                      <span>优先级（越大越优先）</span>
+                      <input v-model.number="editForm.priority" type="number" min="-100" max="100" />
+                    </label>
+                    <label>
+                      <span>状态</span>
+                      <select v-model="editForm.enabled">
+                        <option :value="true">启用</option>
+                        <option :value="false">停用</option>
+                      </select>
+                    </label>
+                    <label style="grid-column: 1 / -1">
+                      <span>备注</span>
+                      <input v-model="editForm.notes" type="text" />
+                    </label>
+                    <label style="grid-column: 1 / -1">
+                      <span>分工 → 模型（每行一条）</span>
+                      <textarea v-model="editForm.models" rows="4" />
+                    </label>
+                  </div>
+                  <div class="detail-actions">
+                    <button
+                      class="primary small"
+                      :class="{ loading: busy }"
+                      type="button"
+                      :disabled="busy"
+                      @click="saveProvider"
+                    >
+                      保存修改
+                    </button>
+                    <button class="ghost small" type="button" :disabled="busy" @click="cancelEdit">
+                      取消
+                    </button>
+                  </div>
+                  <p class="notice">保存后需点击右上角「重新装配」才会让路由立即切换。</p>
+                </div>
+              </td>
+            </tr>
+          </template>
           <tr v-if="page.providers.length === 0">
             <td colspan="6" class="muted">尚未配置供应商。</td>
           </tr>
@@ -317,7 +447,13 @@ onMounted(load);
           GENERAL=模型名 即可覆盖全部分工；报告生成建议至少单独配置 REPORT。
         </p>
         <div class="form-actions">
-          <button class="primary" type="button" :disabled="busy" @click="createProvider">
+          <button
+            class="primary"
+            :class="{ loading: busy }"
+            type="button"
+            :disabled="busy"
+            @click="createProvider"
+          >
             保存供应商
           </button>
         </div>

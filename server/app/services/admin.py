@@ -27,11 +27,16 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+import os
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import case, delete, func, or_, select, update
 
 from app import RELEASE_STAGE, __version__
 from app.core.config import Settings
@@ -42,10 +47,13 @@ from app.core.security import SecretBox, SecurityServices, hash_identifier, mask
 from app.db.base import utcnow
 from app.db.enums import (
     AssetKind,
+    FindingSource,
     FindingStatus,
     ListEntryKind,
     ListType,
     LlmPurpose,
+    RiskLevel,
+    SubmissionStatus,
     TaskKind,
     TaskStatus,
 )
@@ -108,11 +116,43 @@ ACTION_LIST_DELETE = "list.delete"
 ACTION_LOG_EXPORT = "log.export"
 ACTION_FINDING_REVIEW = "finding.review"
 ACTION_FINDING_DISPOSE = "finding.dispose"
+ACTION_FINDING_CLEAR = "finding.clear"
 ACTION_ABUSE_CONFIRM = "abuse.confirm"
 ACTION_TASK_RUN = "task.run"
+ACTION_STORAGE_OPEN = "storage.open"
+ACTION_STORAGE_CLEAN = "storage.clean"
+
+#: 存储页展示的目录（顺序即前端展示顺序）。
+STORAGE_SCOPES: tuple[tuple[str, str, bool], ...] = (
+    ("db", "数据库", False),
+    ("evidence", "证据文件", False),
+    ("logs", "运行日志", True),
+    ("runtime", "运行时临时文件", True),
+)
+#: 允许打开的目录键。
+STORAGE_TARGETS: frozenset[str] = frozenset(
+    ["data", *(key for key, _label, _cleanable in STORAGE_SCOPES)]
+)
+#: 允许清理的目录键：证据与数据库一律不提供一键清理。
+STORAGE_CLEANABLE: frozenset[str] = frozenset(
+    key for key, _label, cleanable in STORAGE_SCOPES if cleanable
+)
 
 #: 默认查询条数。
 DEFAULT_LIMIT = 50
+
+#: 命中列表允许的排序字段（白名单，拒绝任意列名进入 SQL）。
+FINDING_SORT_FIELDS: frozenset[str] = frozenset(
+    {"last_seen_at", "first_seen_at", "score", "risk_level", "domain"}
+)
+#: 风险等级的业务排序权重（数字越小越危险），用于按等级升序排列。
+RISK_SORT_ORDER = {
+    RiskLevel.CRITICAL: 0,
+    RiskLevel.HIGH: 1,
+    RiskLevel.MEDIUM: 2,
+    RiskLevel.LOW: 3,
+    RiskLevel.UNKNOWN: 4,
+}
 MAX_LIMIT = 500
 
 #: 合法的模型分工名（写入时校验，避免脏键进入路由）。
@@ -136,6 +176,7 @@ class AdminService:
         abuse: AbuseService | None = None,
         disposition: DispositionService | None = None,
         secret_box: SecretBox | None = None,
+        folder_opener: Callable[[Path], None] | None = None,
     ) -> None:
         self._settings = settings
         self._database = database
@@ -148,6 +189,8 @@ class AdminService:
         self._abuse = abuse
         self._disposition = disposition
         self._secret_box = secret_box or security.secret_box
+        # 打开目录属于系统行为，测试注入假实现，生产用平台默认文件管理器。
+        self._folder_opener = folder_opener or _open_folder
 
     # -- 首页 -------------------------------------------------------------
 
@@ -852,15 +895,223 @@ class AdminService:
         limit: int = DEFAULT_LIMIT,
         status: FindingStatus | None = None,
         offset: int = 0,
+        risk_level: RiskLevel | None = None,
+        source: FindingSource | None = None,
+        keyword: str = "",
+        window_days: int | None = None,
     ) -> list[dict[str, Any]]:
-        """命中记录列表（默认按最近发现时间倒序）。"""
+        """命中记录列表（兼容旧调用；分页请用 :meth:`findings_page`）。"""
+        return self.findings_page(
+            limit=limit,
+            status=status,
+            offset=offset,
+            risk_level=risk_level,
+            source=source,
+            keyword=keyword,
+            window_days=window_days,
+        )["items"]
+
+    def findings_page(
+        self,
+        *,
+        limit: int = DEFAULT_LIMIT,
+        status: FindingStatus | None = None,
+        offset: int = 0,
+        risk_level: RiskLevel | None = None,
+        source: FindingSource | None = None,
+        keyword: str = "",
+        window_days: int | None = None,
+        accessible: bool | None = None,
+        sort_by: str = "last_seen_at",
+        sort_order: str = "desc",
+    ) -> dict[str, Any]:
+        """命中记录分页查询（返回 ``items`` 与**过滤后的总数**）。
+
+        :param accessible: ``True`` 只返回取得页面内容的记录，``False`` 只返回
+            未取得内容的记录，``None`` 不过滤。
+        :param sort_by: 排序字段，取值见 :data:`FINDING_SORT_FIELDS`。
+        :param sort_order: ``asc`` / ``desc``，非法值按 ``desc`` 处理。
+        """
+        conditions = _finding_conditions(
+            status=status,
+            risk_level=risk_level,
+            source=source,
+            keyword=keyword,
+            window_days=window_days,
+            accessible=accessible,
+        )
         size = _clamp(limit)
+        start = max(0, offset)
+        order_by = _finding_order_by(sort_by=sort_by, sort_order=sort_order)
         with self._database.session_scope() as session:
-            statement = select(Finding).order_by(Finding.last_seen_at.desc())
-            if status is not None:
-                statement = statement.where(Finding.status == status)
-            rows = list(session.execute(statement.offset(max(0, offset)).limit(size)).scalars())
-            return [_finding_view(row, with_report=False) for row in rows]
+            total = int(
+                session.execute(
+                    select(func.count()).select_from(Finding).where(*conditions)
+                ).scalar_one()
+                or 0
+            )
+            rows = list(
+                session.execute(
+                    select(Finding).where(*conditions).order_by(*order_by).offset(start).limit(size)
+                ).scalars()
+            )
+            items = [_finding_view(row, with_report=False) for row in rows]
+        return {"items": items, "total": total, "limit": size, "offset": start}
+
+    def export_findings(
+        self,
+        *,
+        fmt: str = "csv",
+        limit: int = DEFAULT_EXPORT_ROWS,
+        status: FindingStatus | None = None,
+        risk_level: RiskLevel | None = None,
+        source: FindingSource | None = None,
+        keyword: str = "",
+        window_days: int | None = None,
+        accessible: bool | None = None,
+        sort_by: str = "last_seen_at",
+        sort_order: str = "desc",
+        client_key: str = "",
+        actor: str = "local-admin",
+    ) -> dict[str, Any]:
+        """导出命中记录（复用日志导出的白名单投影与注入防护）。"""
+        if fmt not in {"csv", "json"}:
+            raise InputError("导出格式只能是 csv 或 json", detail={"format": fmt})
+        size = clamp_export_limit(limit)
+        conditions = _finding_conditions(
+            status=status,
+            risk_level=risk_level,
+            source=source,
+            keyword=keyword,
+            window_days=window_days,
+            accessible=accessible,
+        )
+        order_by = _finding_order_by(sort_by=sort_by, sort_order=sort_order)
+        with self._database.session_scope() as session:
+            rows = list(
+                session.execute(
+                    select(Finding).where(*conditions).order_by(*order_by).limit(size)
+                ).scalars()
+            )
+            projected = project_rows(
+                "findings", [_finding_view(row, with_report=False) for row in rows]
+            )
+
+        content = to_csv("findings", projected) if fmt == "csv" else to_json(projected)
+        filename = export_filename("findings", fmt)
+        self._audit(
+            ACTION_LOG_EXPORT,
+            target="findings",
+            detail={
+                "format": fmt,
+                "rows": len(projected),
+                "limit": size,
+                "filters": _filter_summary(
+                    status=status,
+                    risk_level=risk_level,
+                    source=source,
+                    accessible=accessible,
+                    window_days=window_days,
+                    keyword=keyword,
+                ),
+                "sort": {"by": sort_by, "order": sort_order},
+            },
+            client_key=client_key,
+            actor=actor,
+        )
+        log_event(
+            logger,
+            logging.INFO,
+            "命中记录已导出",
+            fmt=fmt,
+            rows=len(projected),
+            actor=actor,
+        )
+        return {
+            "kind": "findings",
+            "format": fmt,
+            "rows": len(projected),
+            "filename": filename,
+            "media_type": media_type_for(fmt),
+            "content": content,
+        }
+
+    def clear_findings(self, *, client_key: str = "", actor: str = "local-admin") -> dict[str, Any]:
+        """清空全部命中记录（含证据索引与证据文件）。
+
+        破坏性且不可恢复：接口层要求 ``confirm=true``，审计记录删除数量。
+        举报投稿与举报留痕保留，但会把它们指向命中的外键置空，
+        避免「记录还在、指向一个不存在的命中」。
+        """
+        with self._database.session_scope() as session:
+            total = _count(session, Finding)
+            evidence_rows = _count(session, FindingEvidence)
+            fingerprints = [
+                str(value)
+                for value in session.execute(select(Finding.fingerprint)).scalars()
+                if value
+            ]
+            session.execute(
+                update(ReportSubmission)
+                .where(ReportSubmission.finding_id.is_not(None))
+                .values(finding_id=None)
+            )
+            session.execute(
+                update(AbuseReportRecord)
+                .where(AbuseReportRecord.finding_id.is_not(None))
+                .values(finding_id=None)
+            )
+            session.execute(delete(FindingEvidence))
+            session.execute(delete(Finding))
+
+        removed = 0
+        failed = 0
+        evidence_root = self._settings.data_path("evidence")
+        for fingerprint in fingerprints:
+            directory = evidence_root / fingerprint
+            if not directory.exists():
+                continue
+            try:
+                shutil.rmtree(directory)
+                removed += 1
+            except OSError as exc:
+                failed += 1
+                log_event(
+                    logger,
+                    logging.WARNING,
+                    "证据目录清理失败",
+                    fingerprint=fingerprint,
+                    error_type=type(exc).__name__,
+                )
+
+        self._audit(
+            ACTION_FINDING_CLEAR,
+            target="all",
+            detail={
+                "deleted": total,
+                "evidence_rows": evidence_rows,
+                "evidence_dirs_removed": removed,
+                "evidence_dirs_failed": failed,
+            },
+            client_key=client_key,
+            actor=actor,
+        )
+        log_event(
+            logger,
+            logging.WARNING,
+            "命中记录已清空",
+            deleted=total,
+            evidence_rows=evidence_rows,
+            evidence_dirs_removed=removed,
+            evidence_dirs_failed=failed,
+            actor=actor,
+        )
+        return {
+            "deleted": total,
+            "evidence_rows": evidence_rows,
+            "evidence_dirs_removed": removed,
+            "evidence_dirs_failed": failed,
+        }
 
     def finding_detail(self, finding_id: int) -> dict[str, Any]:
         """单条命中详情（含研判报告正文与证据索引）。"""
@@ -974,12 +1225,70 @@ class AdminService:
 
     # -- 日志 -------------------------------------------------------------
 
-    def logs(self, *, kind: str, limit: int = DEFAULT_LIMIT) -> list[dict[str, Any]]:
-        """日志页：按类别返回只读记录。
+    def logs(
+        self,
+        *,
+        kind: str,
+        limit: int = DEFAULT_LIMIT,
+        offset: int = 0,
+        status: str = "",
+        action: str = "",
+        channel: str = "",
+        keyword: str = "",
+        window_days: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """日志页：按类别返回只读记录（兼容旧调用；分页请用 :meth:`logs_page`）。"""
+        return self.logs_page(
+            kind=kind,
+            limit=limit,
+            offset=offset,
+            status=status,
+            action=action,
+            channel=channel,
+            keyword=keyword,
+            window_days=window_days,
+        )["items"]
 
-        :raises InputError: 未知的日志类别。
+    def logs_page(
+        self,
+        *,
+        kind: str,
+        limit: int = DEFAULT_LIMIT,
+        offset: int = 0,
+        status: str = "",
+        action: str = "",
+        channel: str = "",
+        keyword: str = "",
+        window_days: int | None = None,
+    ) -> dict[str, Any]:
+        """日志分页查询（支持状态 / 动作 / 通道 / 关键词 / 时间范围过滤）。
+
+        :raises InputError: 未知类别或非法的枚举过滤值。
         """
-        return self._log_rows(kind=kind, size=_clamp(limit))
+        model, conditions, order, view = _log_query(
+            kind=kind,
+            status=status,
+            action=action,
+            channel=channel,
+            keyword=keyword,
+            window_days=window_days,
+        )
+        size = _clamp(limit)
+        start = max(0, offset)
+        with self._database.session_scope() as session:
+            total = int(
+                session.execute(
+                    select(func.count()).select_from(model).where(*conditions)
+                ).scalar_one()
+                or 0
+            )
+            rows = list(
+                session.execute(
+                    select(model).where(*conditions).order_by(order).offset(start).limit(size)
+                ).scalars()
+            )
+            items = [view(row) for row in rows]
+        return {"items": items, "total": total, "limit": size, "offset": start}
 
     def export_logs(
         self,
@@ -987,6 +1296,11 @@ class AdminService:
         kind: str,
         fmt: str = "csv",
         limit: int = DEFAULT_EXPORT_ROWS,
+        status: str = "",
+        action: str = "",
+        channel: str = "",
+        keyword: str = "",
+        window_days: int | None = None,
         client_key: str = "",
         actor: str = "local-admin",
     ) -> dict[str, Any]:
@@ -996,19 +1310,45 @@ class AdminService:
         里的列 —— 任务 ``payload``、举报 ``request_body``、审计 ``detail`` 等
         可能含原始输入的字段一律不导出，避免把「查看日志」升级成「批量外泄」。
 
-        :raises InputError: 未知类别或导出格式。
+        :raises InputError: 未知类别、导出格式或非法过滤值。
         """
         if fmt not in {"csv", "json"}:
             raise InputError("导出格式只能是 csv 或 json", detail={"format": fmt})
         size = clamp_export_limit(limit)
-        rows = project_rows(kind, self._log_rows(kind=kind, size=size))
-        content = to_csv(kind, rows) if fmt == "csv" else to_json(rows)
+        model, conditions, order, view = _log_query(
+            kind=kind,
+            status=status,
+            action=action,
+            channel=channel,
+            keyword=keyword,
+            window_days=window_days,
+        )
+        with self._database.session_scope() as session:
+            rows = list(
+                session.execute(
+                    select(model).where(*conditions).order_by(order).limit(size)
+                ).scalars()
+            )
+            projected = project_rows(kind, [view(row) for row in rows])
+
+        content = to_csv(kind, projected) if fmt == "csv" else to_json(projected)
         filename = export_filename(kind, fmt)
 
         self._audit(
             ACTION_LOG_EXPORT,
             target=kind,
-            detail={"format": fmt, "rows": len(rows), "limit": size},
+            detail={
+                "format": fmt,
+                "rows": len(projected),
+                "limit": size,
+                "filters": _filter_summary(
+                    status=status,
+                    action=action,
+                    channel=channel,
+                    window_days=window_days,
+                    keyword=keyword,
+                ),
+            },
             client_key=client_key,
             actor=actor,
         )
@@ -1018,46 +1358,17 @@ class AdminService:
             "日志已导出",
             kind=kind,
             fmt=fmt,
-            rows=len(rows),
+            rows=len(projected),
             actor=actor,
         )
         return {
             "kind": kind,
             "format": fmt,
-            "rows": len(rows),
+            "rows": len(projected),
             "filename": filename,
             "media_type": media_type_for(fmt),
             "content": content,
         }
-
-    def _log_rows(self, *, kind: str, size: int) -> list[dict[str, Any]]:
-        """按类别取原始视图行（``size`` 由调用方收敛）。"""
-        with self._database.session_scope() as session:
-            if kind == "tasks":
-                rows = session.execute(
-                    select(TaskRecord).order_by(TaskRecord.created_at.desc()).limit(size)
-                ).scalars()
-                return [_task_view(row) for row in rows]
-            if kind == "audit":
-                rows = session.execute(
-                    select(AuditLogRecord).order_by(AuditLogRecord.created_at.desc()).limit(size)
-                ).scalars()
-                return [_audit_view(row) for row in rows]
-            if kind == "abuse":
-                rows = session.execute(
-                    select(AbuseReportRecord)
-                    .order_by(AbuseReportRecord.created_at.desc())
-                    .limit(size)
-                ).scalars()
-                return [_abuse_view(row) for row in rows]
-            if kind == "submissions":
-                rows = session.execute(
-                    select(ReportSubmission)
-                    .order_by(ReportSubmission.created_at.desc())
-                    .limit(size)
-                ).scalars()
-                return [_submission_view(row) for row in rows]
-        raise InputError("未知的日志类别", detail={"kind": kind})
 
     # -- 更新与自检 -------------------------------------------------------
 
@@ -1097,6 +1408,184 @@ class AdminService:
                 "升级方式：拉取新版本代码后执行 alembic upgrade head 并重启服务。",
             ],
         }
+
+    # -- 存储 -------------------------------------------------------------
+
+    def storage_stats(self) -> dict[str, Any]:
+        """存储页：数据目录各子目录的占用、磁盘余量与可清理范围。
+
+        为什么单独统计而不是复用 :meth:`updates`：更新页只关心证据体积，
+        存储页要让用户看清「谁在占空间、能不能清」。因此逐个目录统计，
+        并明确标注 ``cleanable``，前端据此决定是否显示清理按钮。
+        """
+        data_dir = self._settings.resolved_data_dir
+        scopes: list[dict[str, Any]] = []
+        for key, label, cleanable in STORAGE_SCOPES:
+            path = self._settings.data_path(key)
+            files, size = _directory_stats(path)
+            scopes.append(
+                {
+                    "key": key,
+                    "label": label,
+                    "path": str(path),
+                    "files": files,
+                    "bytes": size,
+                    "cleanable": cleanable,
+                }
+            )
+        files, size = _directory_stats(data_dir)
+
+        base = data_dir if data_dir.exists() else data_dir.parent
+        disk_total, disk_used, disk_free = shutil.disk_usage(base)
+
+        with self._database.session_scope() as session:
+            rows = {
+                "findings": _count(session, Finding),
+                "tasks": _count(session, TaskRecord),
+                "audit_logs": _count(session, AuditLogRecord),
+                "abuse_reports": _count(session, AbuseReportRecord),
+                "submissions": _count(session, ReportSubmission),
+            }
+
+        return {
+            "data_dir": str(data_dir),
+            "total": {"files": files, "bytes": size},
+            "scopes": scopes,
+            "disk": {
+                "path": str(base),
+                "total_bytes": int(disk_total),
+                "used_bytes": int(disk_used),
+                "free_bytes": int(disk_free),
+            },
+            "rows": rows,
+            "cleanable": sorted(STORAGE_CLEANABLE),
+        }
+
+    def open_storage(
+        self,
+        target: str,
+        *,
+        client_key: str = "",
+        actor: str = "local-admin",
+    ) -> dict[str, Any]:
+        """在系统文件管理器中打开数据目录或其子目录。
+
+        :raises InputError: ``target`` 不在白名单内。
+        """
+        path = self._storage_path(target)
+        path.mkdir(parents=True, exist_ok=True)
+        opened = True
+        message = ""
+        try:
+            self._folder_opener(path)
+        except OSError as exc:
+            # 无图形界面 / 无默认文件管理器时如实告知，而不是让接口 500。
+            opened = False
+            message = f"无法打开目录（{type(exc).__name__}）：{exc}；请手动打开 {path}"
+            log_event(
+                logger,
+                logging.WARNING,
+                "打开存储目录失败",
+                target=target,
+                error_type=type(exc).__name__,
+            )
+        self._audit(
+            ACTION_STORAGE_OPEN,
+            target=target,
+            detail={"path": str(path), "opened": opened},
+            client_key=client_key,
+            actor=actor,
+        )
+        return {"target": target, "path": str(path), "opened": opened, "message": message}
+
+    def clean_storage(
+        self,
+        target: str,
+        *,
+        client_key: str = "",
+        actor: str = "local-admin",
+    ) -> dict[str, Any]:
+        """清理可回收目录（运行日志 / 运行时临时文件）。
+
+        只删除目录内的普通文件与子目录；数据库与证据目录**不提供**一键清理，
+        证据清理由「日志 → 清空命中」负责（它同时清数据库索引，保持一致性）。
+
+        :raises InputError: ``target`` 不在可清理白名单内。
+        """
+        if target not in STORAGE_CLEANABLE:
+            raise InputError(
+                "该目录不支持清理",
+                detail={"target": target, "cleanable": sorted(STORAGE_CLEANABLE)},
+            )
+        path = self._storage_path(target)
+        deleted = 0
+        freed = 0
+        errors: list[str] = []
+        if path.exists():
+            for item in sorted(path.iterdir()):
+                try:
+                    if item.is_dir() and not item.is_symlink():
+                        size = _directory_stats(item)[1]
+                        shutil.rmtree(item)
+                        freed += size
+                    else:
+                        size = item.stat().st_size
+                        item.unlink()
+                        freed += size
+                    deleted += 1
+                except OSError as exc:
+                    # 日志文件可能正被进程占用（Windows 无法删除），如实计入失败。
+                    errors.append(f"{item.name}（{type(exc).__name__}）")
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "存储清理失败",
+                        target=target,
+                        item=item.name,
+                        error_type=type(exc).__name__,
+                    )
+        path.mkdir(parents=True, exist_ok=True)
+
+        self._audit(
+            ACTION_STORAGE_CLEAN,
+            target=target,
+            detail={
+                "deleted": deleted,
+                "bytes_freed": freed,
+                "failed": len(errors),
+            },
+            client_key=client_key,
+            actor=actor,
+        )
+        log_event(
+            logger,
+            logging.INFO,
+            "存储目录已清理",
+            target=target,
+            deleted=deleted,
+            bytes_freed=freed,
+            failed=len(errors),
+        )
+        return {
+            "target": target,
+            "path": str(path),
+            "deleted": deleted,
+            "bytes_freed": freed,
+            "failed": len(errors),
+            "errors": errors[:5],
+        }
+
+    def _storage_path(self, target: str) -> Path:
+        """把受控的目录键转成绝对路径（拒绝任意路径）。"""
+        key = (target or "").strip()
+        if key not in STORAGE_TARGETS:
+            raise InputError(
+                "未知的存储目录",
+                detail={"target": key, "allowed": sorted(STORAGE_TARGETS)},
+            )
+        if key == "data":
+            return self._settings.resolved_data_dir
+        return self._settings.data_path(key)
 
     # -- 审计 -------------------------------------------------------------
 
@@ -1211,6 +1700,7 @@ def _finding_view(record: Finding, *, with_report: bool) -> dict[str, Any]:
         "risk_level": record.risk_level.value,
         "intent": record.intent.value,
         "score": int(record.score or 0),
+        "content_accessible": record.content_accessible,
         "reasons": list(record.rationale or []),
         "fingerprint": record.fingerprint,
         "has_report": bool(record.report_markdown),
@@ -1319,6 +1809,221 @@ def _clamp(limit: int) -> int:
     return max(1, min(MAX_LIMIT, int(limit or DEFAULT_LIMIT)))
 
 
+def _window_start(window_days: int | None) -> datetime | None:
+    """把「最近 N 天」转成 UTC 起始时间；``None`` 表示不限。"""
+    if window_days is None:
+        return None
+    try:
+        days = int(window_days)
+    except (TypeError, ValueError) as exc:
+        raise InputError("时间范围必须是整数天数", detail={"days": window_days}, cause=exc) from exc
+    if days <= 0:
+        raise InputError("时间范围必须大于 0 天", detail={"days": days})
+    return utcnow() - timedelta(days=days)
+
+
+def _like(column: Any, keyword: str) -> Any:
+    """大小写不敏感的关键词匹配（转义 ``%`` / ``_``，避免被当成通配符）。"""
+    text = (keyword or "").strip()
+    if not text:
+        return None
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return column.ilike(f"%{escaped}%", escape="\\")
+
+
+def _enum_filter(enum_type: Any, raw: str, label: str) -> Any:
+    """把查询参数转成枚举；非法值按业务错误返回 400，而不是静默忽略。"""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    try:
+        return enum_type(text)
+    except ValueError as exc:
+        raise InputError(f"未知的{label}", detail={"value": text}, cause=exc) from exc
+
+
+def _filter_summary(
+    *,
+    status: Any = "",
+    risk_level: Any = "",
+    source: Any = "",
+    action: Any = "",
+    channel: Any = "",
+    accessible: bool | None = None,
+    window_days: int | None = None,
+    keyword: str = "",
+) -> dict[str, Any]:
+    """审计里记录「用了哪些过滤条件」，但不落关键词原文（隐私最小化）。"""
+    summary: dict[str, Any] = {}
+    for key, value in (
+        ("status", status),
+        ("risk_level", risk_level),
+        ("source", source),
+        ("action", action),
+        ("channel", channel),
+    ):
+        if value:
+            summary[key] = str(value)
+    if accessible is not None:
+        summary["accessible"] = "yes" if accessible else "no"
+    if window_days:
+        summary["window_days"] = int(window_days)
+    if (keyword or "").strip():
+        summary["keyword_chars"] = len(keyword.strip())
+    return summary
+
+
+def _finding_order_by(*, sort_by: str = "", sort_order: str = "") -> list[Any]:
+    """命中列表的排序子句；未知字段退回「最近发现」倒序。
+
+    风险等级不能按字符串字典序排（``high`` 会排在 ``critical`` 前面），
+    因此映射成业务权重后再排序。
+    """
+    key = (sort_by or "").strip()
+    if key not in FINDING_SORT_FIELDS:
+        key = "last_seen_at"
+    descending = (sort_order or "").strip().lower() != "asc"
+    if key == "risk_level":
+        # 用显式 WHEN 条件而不是 case(dict, value=...)：后者给键绑定的是无类型
+        # 字面量，枚举成员不会被 StrEnumColumn 转成库内存储的名字。
+        column: Any = case(
+            *[(Finding.risk_level == level, weight) for level, weight in RISK_SORT_ORDER.items()],
+            else_=len(RISK_SORT_ORDER),
+        )
+    elif key == "score":
+        column = Finding.score
+    elif key == "first_seen_at":
+        column = Finding.first_seen_at
+    elif key == "domain":
+        column = Finding.domain
+    else:
+        column = Finding.last_seen_at
+    primary = column.desc() if descending else column.asc()
+    # 次级排序固定为 id 倒序，保证分页在同一时间戳下仍然稳定。
+    return [primary, Finding.id.desc()]
+
+
+def _finding_conditions(
+    *,
+    status: FindingStatus | None = None,
+    risk_level: RiskLevel | None = None,
+    source: FindingSource | None = None,
+    keyword: str = "",
+    window_days: int | None = None,
+    accessible: bool | None = None,
+) -> list[Any]:
+    """命中列表的过滤条件（列表 / 分页 / 导出共用同一套语义）。"""
+    conditions: list[Any] = []
+    if status is not None:
+        conditions.append(Finding.status == status)
+    if risk_level is not None:
+        conditions.append(Finding.risk_level == risk_level)
+    if source is not None:
+        conditions.append(Finding.source == source)
+    if accessible is not None:
+        # 历史数据为 NULL（未尝试抓取），显式按 True/False 过滤时不应混入。
+        conditions.append(Finding.content_accessible.is_(accessible))
+
+    text = (keyword or "").strip()
+    if text:
+        conditions.append(
+            or_(
+                _like(Finding.domain, text),
+                _like(Finding.url, text),
+                _like(Finding.protected_asset, text),
+            )
+        )
+    since = _window_start(window_days)
+    if since is not None:
+        conditions.append(Finding.last_seen_at >= since)
+    return conditions
+
+
+def _log_query(
+    *,
+    kind: str,
+    status: str = "",
+    action: str = "",
+    channel: str = "",
+    keyword: str = "",
+    window_days: int | None = None,
+) -> tuple[Any, list[Any], Any, Any]:
+    """按日志类别构造查询：返回 ``(模型, 条件, 排序, 视图函数)``。
+
+    :raises InputError: 未知类别或非法的枚举过滤值。
+    """
+    since = _window_start(window_days)
+    text = (keyword or "").strip()
+
+    if kind == "tasks":
+        conditions: list[Any] = []
+        status_value = _enum_filter(TaskStatus, status, "任务状态")
+        if status_value is not None:
+            conditions.append(TaskRecord.status == status_value)
+        if text:
+            conditions.append(
+                or_(
+                    _like(TaskRecord.target_value, text),
+                    _like(TaskRecord.error_code, text),
+                )
+            )
+        if since is not None:
+            conditions.append(TaskRecord.created_at >= since)
+        return TaskRecord, conditions, TaskRecord.created_at.desc(), _task_view
+
+    if kind == "audit":
+        conditions = []
+        if (action or "").strip():
+            conditions.append(AuditLogRecord.action == action.strip())
+        if text:
+            conditions.append(
+                or_(
+                    _like(AuditLogRecord.action, text),
+                    _like(AuditLogRecord.target, text),
+                    _like(AuditLogRecord.actor, text),
+                )
+            )
+        if since is not None:
+            conditions.append(AuditLogRecord.created_at >= since)
+        return AuditLogRecord, conditions, AuditLogRecord.created_at.desc(), _audit_view
+
+    if kind == "abuse":
+        conditions = []
+        if (status or "").strip():
+            conditions.append(AbuseReportRecord.status == status.strip())
+        if (channel or "").strip():
+            conditions.append(AbuseReportRecord.channel == channel.strip())
+        if text:
+            conditions.append(
+                or_(
+                    _like(AbuseReportRecord.response_summary, text),
+                    _like(AbuseReportRecord.channel, text),
+                    _like(AbuseReportRecord.status, text),
+                )
+            )
+        if since is not None:
+            conditions.append(AbuseReportRecord.created_at >= since)
+        return AbuseReportRecord, conditions, AbuseReportRecord.created_at.desc(), _abuse_view
+
+    if kind == "submissions":
+        conditions = []
+        status_value = _enum_filter(SubmissionStatus, status, "投稿状态")
+        if status_value is not None:
+            conditions.append(ReportSubmission.status == status_value)
+        if text:
+            conditions.append(
+                or_(
+                    _like(ReportSubmission.target_domain, text),
+                    _like(ReportSubmission.target_url, text),
+                )
+            )
+        if since is not None:
+            conditions.append(ReportSubmission.created_at >= since)
+        return ReportSubmission, conditions, ReportSubmission.created_at.desc(), _submission_view
+
+    raise InputError("未知的日志类别", detail={"kind": kind})
+
+
 def _clean_models(models: Mapping[str, str] | None) -> dict[str, str]:
     """只保留合法分工名的模型映射（避免脏键进入路由）。"""
     known = set(PURPOSE_NAMES)
@@ -1345,6 +2050,26 @@ def _normalize_asset(value: str) -> str:
     if not info.host:
         raise InputError("资产必须是合法的域名或 URL", detail={"value": value})
     return info.host
+
+
+def _open_folder(path: Path) -> None:
+    """用系统默认文件管理器打开目录。
+
+    Windows 优先 ``explorer.exe``：``os.startfile`` 依赖 ShellExecute/DDE，
+    在以管理员或非交互身份运行时可能「返回成功但窗口不出现」；直接启动
+    资源管理器进程更可靠。``explorer`` 不可用时再退回 ``os.startfile``。
+    两者都失败才抛 ``OSError``，由调用方换算成可读提示。
+    """
+    if sys.platform.startswith("win"):
+        try:
+            subprocess.Popen(["explorer.exe", str(path)])
+            return
+        except OSError:
+            os.startfile(str(path))  # type: ignore[attr-defined]
+            return
+    command = ["open", str(path)] if sys.platform == "darwin" else ["xdg-open", str(path)]
+    # 不等待子进程结束：文件管理器关闭时不该反过来卡住后台请求。
+    subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def _directory_stats(path: Any) -> tuple[int, int]:
@@ -1429,6 +2154,7 @@ __all__ = [
     "ACTION_ASSET_DELETE",
     "ACTION_ASSET_DISABLE",
     "ACTION_ASSET_UPDATE",
+    "ACTION_FINDING_CLEAR",
     "ACTION_FINDING_DISPOSE",
     "ACTION_FINDING_REVIEW",
     "ACTION_LIST_CREATE",
@@ -1441,6 +2167,10 @@ __all__ = [
     "ACTION_SERVICE_TOGGLE",
     "ACTION_SETTINGS_RESET",
     "ACTION_SETTINGS_UPDATE",
+    "ACTION_STORAGE_CLEAN",
+    "ACTION_STORAGE_OPEN",
     "ACTION_TASK_RUN",
+    "STORAGE_CLEANABLE",
+    "STORAGE_TARGETS",
     "AdminService",
 ]

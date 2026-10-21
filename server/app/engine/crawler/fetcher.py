@@ -19,6 +19,7 @@ transport 做 IP 固定。已通过 :meth:`SsrfGuard.assert_allowed` 的解析�
 
 from __future__ import annotations
 
+import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -31,7 +32,6 @@ import httpx
 from app.core.config import Settings
 from app.core.errors import (
     CrawlDeniedError,
-    InputError,
     TrueSightError,
     UpstreamError,
     UpstreamRejectedError,
@@ -233,6 +233,8 @@ class SafeFetcher:
             "User-Agent": self._settings.crawler.user_agent,
             "Accept": "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8",
             "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            # 明确声明支持的压缩算法：部分站点对缺少该头的请求直接返回 4xx/空体。
+            "Accept-Encoding": "gzip, deflate",
         }
 
     async def _ensure_robots(self, info: UrlInfo) -> None:
@@ -290,15 +292,27 @@ class SafeFetcher:
 
 
 def _decode(payload: bytes, content_type: str) -> str:
-    """按响应头里声明的字符集解码；非法字节用替换字符兜底，绝不抛错。"""
+    """按响应头 / HTML meta 声明解码；非法或缺失字符集时回退 UTF-8。
+
+    为什么不能对空 ``charset=`` 抛错：某些站点会返回
+    ``Content-Type: text/html; charset=""``。这只是一个畸形的响应头，
+    并不代表页面不可访问；把它当成抓取失败会把「可访问但编码不规范」的站点
+    误报成「页面抓取失败」。
+    """
     encoding = DEFAULT_ENCODING
     for part in content_type.split(";"):
         part = part.strip()
         if part.lower().startswith("charset="):
-            encoding = part.split("=", 1)[1].strip().strip('"').lower() or DEFAULT_ENCODING
+            declared = part.split("=", 1)[1].strip().strip('"').lower()
+            if declared:
+                encoding = declared
             break
-    if not encoding:
-        raise InputError("字符集解析异常")
+    if "charset=" not in content_type.lower():
+        # 响应头没声明时，尝试页面内 <meta charset="...">（常见于中文站点）。
+        head = payload[:4096].decode("ascii", errors="ignore").lower()
+        match = re.search(r"<meta[^>]+charset=[\"']?([a-z0-9._-]+)", head)
+        if match:
+            encoding = match.group(1)
     try:
         return payload.decode(encoding, errors="replace")
     except LookupError:

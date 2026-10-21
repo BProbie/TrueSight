@@ -103,9 +103,11 @@ class SettingSpec:
 SCOPE_LABELS: dict[str, str] = {
     "basic": "基础判定",
     "service": "服务开关",
+    "report": "举报与验证",
     "crawler": "抓取与合规",
     "schedule": "周期任务",
     "abuse": "反滥用",
+    "ui": "界面显示",
 }
 
 #: 允许在管理后台调整的设置白名单。
@@ -206,6 +208,18 @@ MUTABLE_SETTINGS: tuple[SettingSpec, ...] = (
         kind="bool",
         scope="service",
         note="开启后需启动调度器（本页保存或「服务」页开关均会联动）。",
+    ),
+    # -- 举报与验证 -------------------------------------------------------
+    SettingSpec(
+        key="report.human_verify_ttl_seconds",
+        path=("report", "human_verify_ttl_seconds"),
+        label="举报人机验证票据有效期",
+        kind="int",
+        scope="report",
+        unit="秒",
+        minimum=30,
+        maximum=3600,
+        note="举报提交时人机验证票据的有效期；与中转续行票据相互独立。",
     ),
     # -- 抓取与合规 -------------------------------------------------------
     SettingSpec(
@@ -384,6 +398,29 @@ MUTABLE_SETTINGS: tuple[SettingSpec, ...] = (
         minimum=0,
         maximum=10_000,
         note="最小值不能大于最大值；保存时会整批校验。",
+    ),
+    # -- 界面显示 ---------------------------------------------------------
+    SettingSpec(
+        key="ui.findings_page_size",
+        path=("ui", "findings_page_size"),
+        label="命中记录每页条数",
+        kind="int",
+        scope="ui",
+        unit="条",
+        minimum=5,
+        maximum=200,
+        note="日志页命中列表的分页大小；保存后回到日志页点「刷新」即可生效。",
+    ),
+    SettingSpec(
+        key="ui.log_page_size",
+        path=("ui", "log_page_size"),
+        label="日志每页条数",
+        kind="int",
+        scope="ui",
+        unit="条",
+        minimum=5,
+        maximum=200,
+        note="后台任务 / 审计 / 举报留痕 / 举报投稿四类日志各自独立分页的大小。",
     ),
 )
 

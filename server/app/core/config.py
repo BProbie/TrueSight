@@ -75,6 +75,16 @@ class GotoSettings(BaseModel):
     human_verify_from_level: int = Field(default=3, ge=0, le=5)
 
 
+class ReportSettings(BaseModel):
+    """人工举报通道的人机验证策略。"""
+
+    #: 举报提交时人机验证票据的有效期（秒）。
+    #:
+    #: 与 ``goto.ticket_ttl_seconds`` 分开：中转续行票据面向跳转场景，
+    #: 举报验证票据面向提交表单，二者生命周期不应被绑死。
+    human_verify_ttl_seconds: int = Field(default=300, ge=30, le=3600)
+
+
 class AbuseSettings(BaseModel):
     """反滥用：限流、可疑流量随机延迟，以及对上报通道的配置。"""
 
@@ -122,6 +132,17 @@ class ScheduleSettings(BaseModel):
     max_probe_per_scan: int = Field(default=50, ge=1, le=1000)
     max_findings_per_run: int = Field(default=20, ge=1, le=500)
     max_assessments_per_run: int = Field(default=30, ge=1, le=1000)
+
+
+class UiSettings(BaseModel):
+    """管理后台列表的显示偏好。
+
+    为什么放在后端设置而不是前端硬编码：单页条数决定「一屏能看多少」，
+    与部署方的屏幕尺寸和排查习惯有关；写死在构建产物里就只能重新打包才能改。
+    """
+
+    findings_page_size: int = Field(default=10, ge=5, le=200)
+    log_page_size: int = Field(default=10, ge=5, le=200)
 
 
 class CrawlerSettings(BaseModel):
@@ -228,9 +249,11 @@ class Settings(BaseSettings):
 
     features: FeaturesSettings = Field(default_factory=FeaturesSettings)
     goto: GotoSettings = Field(default_factory=GotoSettings)
+    report: ReportSettings = Field(default_factory=ReportSettings)
     abuse: AbuseSettings = Field(default_factory=AbuseSettings)
     crawler: CrawlerSettings = Field(default_factory=CrawlerSettings)
     schedule: ScheduleSettings = Field(default_factory=ScheduleSettings)
+    ui: UiSettings = Field(default_factory=UiSettings)
     ssrf: SsrfSettings = Field(default_factory=SsrfSettings)
     llm: LlmSettings = Field(default_factory=LlmSettings)
 

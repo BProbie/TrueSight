@@ -3,7 +3,7 @@
 **旁路式金融品牌仿冒网站防护组件** —— 在用户点击外链的那一刻做一次安全裁决，
 并把「发现 → 研判 → 取证 → 处置」串成一条**可解释、可降级、隐私最小化**的本地流水线。
 
-![tests](https://img.shields.io/badge/tests-1033%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-1059%20passed-brightgreen)
 ![lint](https://img.shields.io/badge/ruff-clean-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
@@ -74,7 +74,7 @@ curl.exe -s "http://127.0.0.1:8000/api/v1/dashboard?days=7"
 <http://127.0.0.1:8000/admin/> → 「名单」加一个品牌资产 → 「服务」页点「立即执行」跑一轮扫描
 → 「日志」页看命中详情与报告。完整演示脚本见 [docs/FAQ.md 第十二节](docs/FAQ.md#十二怎么演示最省事)。
 
-**跑一遍质量门禁**（与 CI 同款：静态检查 + 1033 项测试 + 前端构建）：
+**跑一遍质量门禁**（与 CI 同款：静态检查 + 1059 项测试 + 前端构建）：
 
 ```powershell
 powershell -File scripts/verify.ps1
@@ -142,7 +142,7 @@ powershell -File scripts/build-exe.ps1
 | L3 处置 | 自动取证（原文 + SHA-256 + 时间戳 + 清单） | ✅ 已实现 |
 | L3 处置 | 对外举报通道（默认只演练，人工确认后发送） | ✅ 已实现 |
 | 运维 | 周期任务调度（5 个任务，默认关闭） | ✅ 已实现 |
-| 运维 | 本地管理后台七页 + 审计日志 | ✅ 已实现 |
+| 运维 | 本地管理后台八页 + 审计日志 | ✅ 已实现 |
 
 > 这张表本身就是「分级降级」的证据：每一项都能回答「为什么不做」或「缺什么才能做」。
 > 详见 [docs/DETECTION.md](docs/DETECTION.md)。
@@ -159,7 +159,7 @@ server/        FastAPI 服务端（单代码库双模式：local 全功能 / pub
   app/api/       路由（public 一组 / local 管理后台一组）
   app/scheduler/ 周期任务编排与调度接线
   app/web.py     前端静态产物挂载
-  tests/         1033 项测试（与 app 结构镜像）
+  tests/         1059 项测试（与 app 结构镜像）
 frontend/      Vue 3 双前端（npm workspaces + Vite + TS）
   apps/web-client/     公网侧：看板 / 举报 / 拦截提示页
   apps/admin-console/  本地管理后台：七模块
@@ -191,7 +191,7 @@ docs/          架构 / 检测 / 接口 / 数据与隐私 / 开发 / 部署 / FA
 
 | 约束 | 守门方式 |
 | --- | --- |
-| 每个模块先有全绿测试才进下一个模块 | 1033 项测试；`scripts/verify.ps1` 一键复现 |
+| 每个模块先有全绿测试才进下一个模块 | 1059 项测试；`scripts/verify.ps1` 一键复现 |
 | 测试绝不访问真实网络 | 注入假抓取器 / 假证书检查器 / 假简历源，或用 `respx` 打桩 |
 | 外部失败归一化为项目错误类型 | `app/core/errors.py`；上层不认识 httpx/sqlalchemy 异常 |
 | 降级必须可见 | 计划内能力必然落在 executed ∪ skipped（有专门用例） |

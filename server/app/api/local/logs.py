@@ -19,7 +19,8 @@ from typing import Annotated
 from fastapi import APIRouter, Query, Response
 
 from app.api.deps import AdminServiceDep, ClientKeyDep
-from app.db.enums import FindingStatus
+from app.core.errors import InputError
+from app.db.enums import FindingSource, FindingStatus, RiskLevel
 from app.schemas.admin import DispositionRequest, FindingReviewRequest
 from app.services.log_export import DEFAULT_EXPORT_ROWS, MAX_EXPORT_ROWS
 
@@ -33,11 +34,33 @@ LOG_KINDS: tuple[str, ...] = ("tasks", "audit", "abuse", "submissions")
 async def logs(
     kind: str,
     admin: AdminServiceDep,
-    limit: Annotated[int, Query(ge=1, le=500, description="返回条数")] = 50,
+    limit: Annotated[int, Query(ge=1, le=500, description="每页条数")] = 50,
+    offset: Annotated[int, Query(ge=0, description="偏移量")] = 0,
+    status: Annotated[str, Query(description="按状态过滤")] = "",
+    action: Annotated[str, Query(description="审计动作精确过滤")] = "",
+    channel: Annotated[str, Query(description="举报通道过滤")] = "",
+    keyword: Annotated[str, Query(description="关键词（目标 / 摘要 / 动作等）")] = "",
+    days: Annotated[int | None, Query(ge=1, le=365, description="只看最近 N 天")] = None,
 ) -> dict[str, object]:
-    """按类别返回只读日志记录。"""
-    items = admin.logs(kind=kind, limit=limit)
-    return {"kind": kind, "items": items, "total": len(items), "kinds": list(LOG_KINDS)}
+    """按类别分页返回只读日志记录。"""
+    page = admin.logs_page(
+        kind=kind,
+        limit=limit,
+        offset=offset,
+        status=status,
+        action=action,
+        channel=channel,
+        keyword=keyword,
+        window_days=days,
+    )
+    return {
+        "kind": kind,
+        "items": page["items"],
+        "total": page["total"],
+        "limit": page["limit"],
+        "offset": page["offset"],
+        "kinds": list(LOG_KINDS),
+    }
 
 
 @router.get("/api/v1/admin/logs/{kind}/export", summary="导出日志（CSV / JSON）")
@@ -49,13 +72,28 @@ async def export_logs(
     limit: Annotated[
         int, Query(ge=1, le=MAX_EXPORT_ROWS, description="导出条数（默认 1000，最多 10000）")
     ] = DEFAULT_EXPORT_ROWS,
+    status: Annotated[str, Query(description="按状态过滤")] = "",
+    action: Annotated[str, Query(description="审计动作精确过滤")] = "",
+    channel: Annotated[str, Query(description="举报通道过滤")] = "",
+    keyword: Annotated[str, Query(description="关键词过滤")] = "",
+    days: Annotated[int | None, Query(ge=1, le=365, description="只导出最近 N 天")] = None,
 ) -> Response:
-    """下载日志导出文件。
+    """按当前筛选条件下载日志导出文件。
 
     安全设计：仅白名单列、行数有上限、导出动作写审计；响应带
     ``Content-Disposition: attachment`` 与 ``nosniff``，避免被浏览器当作页面渲染。
     """
-    outcome = admin.export_logs(kind=kind, fmt=fmt, limit=limit, client_key=client_key)
+    outcome = admin.export_logs(
+        kind=kind,
+        fmt=fmt,
+        limit=limit,
+        status=status,
+        action=action,
+        channel=channel,
+        keyword=keyword,
+        window_days=days,
+        client_key=client_key,
+    )
     headers = {
         "Content-Disposition": f'attachment; filename="{outcome["filename"]}"',
         "X-Content-Type-Options": "nosniff",
@@ -68,16 +106,107 @@ async def export_logs(
     )
 
 
-@router.get("/api/v1/admin/findings", summary="命中记录列表")
+@router.get("/api/v1/admin/findings", summary="命中记录列表（分页 / 筛选）")
 async def findings(
     admin: AdminServiceDep,
-    limit: Annotated[int, Query(ge=1, le=500)] = 50,
+    limit: Annotated[int, Query(ge=1, le=500, description="每页条数")] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
     status: Annotated[FindingStatus | None, Query(description="按处置状态过滤")] = None,
+    risk_level: Annotated[RiskLevel | None, Query(description="按风险等级过滤")] = None,
+    source: Annotated[FindingSource | None, Query(description="按命来源过滤")] = None,
+    keyword: Annotated[str, Query(description="关键词（域名 / URL / 资产）")] = "",
+    days: Annotated[int | None, Query(ge=1, le=365, description="只看最近 N 天")] = None,
+    accessible: Annotated[
+        bool | None, Query(description="是否取得页面内容：true / false，留空不过滤")
+    ] = None,
+    sort_by: Annotated[
+        str,
+        Query(description="排序字段：last_seen_at / first_seen_at / score / risk_level / domain"),
+    ] = "last_seen_at",
+    sort_order: Annotated[
+        str, Query(pattern="^(asc|desc)$", description="asc 升序 / desc 降序")
+    ] = ("desc"),
 ) -> dict[str, object]:
-    """返回命中记录（不含报告正文）。"""
-    items = admin.findings(limit=limit, offset=offset, status=status)
-    return {"items": items, "total": len(items)}
+    """返回命中记录（不含报告正文），``total`` 为过滤后的总数。"""
+    page = admin.findings_page(
+        limit=limit,
+        offset=offset,
+        status=status,
+        risk_level=risk_level,
+        source=source,
+        keyword=keyword,
+        window_days=days,
+        accessible=accessible,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
+    return {
+        "items": page["items"],
+        "total": page["total"],
+        "limit": page["limit"],
+        "offset": page["offset"],
+    }
+
+
+@router.get("/api/v1/admin/findings/export", summary="导出命中记录（CSV / JSON）")
+async def export_findings(
+    admin: AdminServiceDep,
+    client_key: ClientKeyDep,
+    fmt: Annotated[str, Query(alias="format", description="导出格式：csv / json")] = "csv",
+    limit: Annotated[
+        int, Query(ge=1, le=MAX_EXPORT_ROWS, description="导出条数（最多 10000）")
+    ] = DEFAULT_EXPORT_ROWS,
+    status: Annotated[FindingStatus | None, Query(description="按处置状态过滤")] = None,
+    risk_level: Annotated[RiskLevel | None, Query(description="按风险等级过滤")] = None,
+    source: Annotated[FindingSource | None, Query(description="按命来源过滤")] = None,
+    keyword: Annotated[str, Query(description="关键词过滤")] = "",
+    days: Annotated[int | None, Query(ge=1, le=365, description="只导出最近 N 天")] = None,
+    accessible: Annotated[
+        bool | None, Query(description="是否取得页面内容：true / false，留空不过滤")
+    ] = None,
+    sort_by: Annotated[
+        str,
+        Query(description="排序字段：last_seen_at / first_seen_at / score / risk_level / domain"),
+    ] = "last_seen_at",
+    sort_order: Annotated[
+        str, Query(pattern="^(asc|desc)$", description="asc 升序 / desc 降序")
+    ] = ("desc"),
+) -> Response:
+    """按当前筛选条件导出命中记录（不含报告正文与证据正文）。"""
+    outcome = admin.export_findings(
+        fmt=fmt,
+        limit=limit,
+        status=status,
+        risk_level=risk_level,
+        source=source,
+        keyword=keyword,
+        window_days=days,
+        accessible=accessible,
+        sort_by=sort_by,
+        sort_order=sort_order,
+        client_key=client_key,
+    )
+    headers = {
+        "Content-Disposition": f'attachment; filename="{outcome["filename"]}"',
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "no-store",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+    }
+    return Response(
+        content=outcome["content"], media_type=str(outcome["media_type"]), headers=headers
+    )
+
+
+@router.delete("/api/v1/admin/findings", summary="清空全部命中记录")
+async def clear_findings(
+    admin: AdminServiceDep,
+    client_key: ClientKeyDep,
+    confirm: Annotated[bool, Query(description="必须显式传 true 才执行清空")] = False,
+) -> dict[str, object]:
+    """清空命中记录、证据索引与证据文件（不可恢复，必须二次确认）。"""
+    if not confirm:
+        raise InputError("清空命中记录必须显式确认（confirm=true）")
+    return admin.clear_findings(client_key=client_key)
 
 
 @router.get("/api/v1/admin/findings/{finding_id}", summary="命中记录详情（含报告与证据）")

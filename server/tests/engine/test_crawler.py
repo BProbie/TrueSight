@@ -137,6 +137,57 @@ async def test_fetch_returns_body_and_metadata() -> None:
 
 
 @respx.mock
+async def test_fetch_tolerates_malformed_empty_charset() -> None:
+    """``charset=""`` 是畸形响应头而非抓取失败 —— 不能因此判定页面不可访问。"""
+    respx.get(ROBOTS_URL).mock(return_value=httpx.Response(200, text=ALLOW_ROBOTS))
+    respx.get(f"{SITE}/empty-charset").mock(
+        return_value=httpx.Response(
+            200,
+            text="<html><title>Still reachable</title></html>",
+            headers={"content-type": 'text/html; charset=""'},
+        )
+    )
+
+    settings = make_settings()
+    async with httpx.AsyncClient() as client:
+        fetcher = SafeFetcher(
+            settings=settings,
+            ssrf_guard=SsrfGuard.from_settings(settings, resolver=public_resolver),
+            client=client,
+        )
+        result = await fetcher.fetch(f"{SITE}/empty-charset")
+
+    assert result.ok is True
+    assert "Still reachable" in result.text
+
+
+@respx.mock
+async def test_fetch_sniffs_meta_charset_when_header_missing() -> None:
+    """响应头未声明字符集时读取 ``<meta charset>``，避免中文页面变成乱码。"""
+    respx.get(ROBOTS_URL).mock(return_value=httpx.Response(200, text=ALLOW_ROBOTS))
+    body = '<html><head><meta charset="gbk"></head><body>仿冒登录页面</body></html>'
+    respx.get(f"{SITE}/cn").mock(
+        return_value=httpx.Response(
+            200,
+            content=body.encode("gbk"),
+            headers={"content-type": "text/html"},
+        )
+    )
+
+    settings = make_settings()
+    async with httpx.AsyncClient() as client:
+        fetcher = SafeFetcher(
+            settings=settings,
+            ssrf_guard=SsrfGuard.from_settings(settings, resolver=public_resolver),
+            client=client,
+        )
+        result = await fetcher.fetch(f"{SITE}/cn")
+
+    assert result.ok is True
+    assert "仿冒登录页面" in result.text
+
+
+@respx.mock
 async def test_fetch_sends_configured_user_agent() -> None:
     route = respx.get(ROBOTS_URL).mock(return_value=httpx.Response(200, text=ALLOW_ROBOTS))
     page = respx.get(f"{SITE}/ua").mock(return_value=httpx.Response(200, text="ok"))

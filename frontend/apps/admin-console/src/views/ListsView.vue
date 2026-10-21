@@ -334,11 +334,19 @@ onMounted(load);
           <input v-model="editingAsset.notes" type="text" />
         </label>
         <div class="form-actions">
-          <button class="ghost" type="button" :disabled="busy" @click="editingAsset = null">
-            取消
-          </button>
-          <button class="primary" type="button" :disabled="busy" @click="saveAsset">保存</button>
-        </div>
+            <button class="ghost" type="button" :disabled="busy" @click="editingAsset = null">
+              取消
+            </button>
+            <button
+              class="primary"
+              :class="{ loading: busy }"
+              type="button"
+              :disabled="busy"
+              @click="saveAsset"
+            >
+              保存
+            </button>
+          </div>
       </div>
     </div>
 
@@ -359,7 +367,13 @@ onMounted(load);
             <input v-model="assetForm.keywords" type="text" placeholder="示例, 示例银行, 投资" />
           </label>
           <div class="form-actions">
-            <button class="primary" type="button" :disabled="busy" @click="addAsset">
+            <button
+              class="primary"
+              :class="{ loading: busy }"
+              type="button"
+              :disabled="busy"
+              @click="addAsset"
+            >
               加入名单
             </button>
           </div>
@@ -442,11 +456,19 @@ onMounted(load);
           </select>
         </label>
         <div class="form-actions">
-          <button class="ghost" type="button" :disabled="busy" @click="editingEntry = null">
-            取消
-          </button>
-          <button class="primary" type="button" :disabled="busy" @click="saveEntry">保存</button>
-        </div>
+            <button class="ghost" type="button" :disabled="busy" @click="editingEntry = null">
+              取消
+            </button>
+            <button
+              class="primary"
+              :class="{ loading: busy }"
+              type="button"
+              :disabled="busy"
+              @click="saveEntry"
+            >
+              保存
+            </button>
+          </div>
       </div>
     </div>
 
@@ -471,7 +493,13 @@ onMounted(load);
             <input v-model="entryForm.reason" type="text" placeholder="已确认仿冒" />
           </label>
           <div class="form-actions">
-            <button class="primary" type="button" :disabled="busy" @click="addEntry">
+            <button
+              class="primary"
+              :class="{ loading: busy }"
+              type="button"
+              :disabled="busy"
+              @click="addEntry"
+            >
               加入名单
             </button>
           </div>

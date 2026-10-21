@@ -133,6 +133,21 @@ class SettingsUpdateRequest(_Request):
 
 
 # ---------------------------------------------------------------------------
+# 存储
+# ---------------------------------------------------------------------------
+
+
+class StorageTargetRequest(_Request):
+    """存储页的目录操作目标（取值由服务端白名单二次校验）。"""
+
+    target: str = Field(
+        min_length=1,
+        max_length=32,
+        description="data / db / evidence / logs / runtime",
+    )
+
+
+# ---------------------------------------------------------------------------
 # 命中处置
 # ---------------------------------------------------------------------------
 
@@ -165,5 +180,6 @@ __all__ = [
     "ProviderUpdateRequest",
     "ServiceToggleRequest",
     "SettingsUpdateRequest",
+    "StorageTargetRequest",
     "TaskRunRequest",
 ]
