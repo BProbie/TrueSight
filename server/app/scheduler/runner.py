@@ -188,6 +188,12 @@ class TaskRunner:
         self._evidence = evidence
         self._generator = generator or DomainGenerator()
         self._feed = feed
+        #: 跨轮次的品牌轮转游标。
+        #:
+        #: 当单轮候选预算小于受保护域名数量时，只有轮换起点才能保证所有品牌
+        #: 在多轮内都被覆盖；旧实现永远从排序后的第一个品牌开始，后面的品牌
+        #: 一次也轮不到。这是进程内状态：重启后从头开始不影响正确性（只是重新轮转）。
+        self._brand_rotation = 0
 
     @property
     def schedulable_kinds(self) -> tuple[TaskKind, ...]:
@@ -309,6 +315,11 @@ class TaskRunner:
                 notes=(NOTES["no_variant"],),
             )
 
+        # 每品牌实际拿到的候选数：排查「资源是否被某个品牌独占」的直接证据。
+        per_brand: dict[str, int] = {}
+        for _variant, brand in candidates:
+            per_brand[brand] = per_brand.get(brand, 0) + 1
+
         hits: list[_Hit] = []
         assessed = 0
         failures = 0
@@ -341,6 +352,9 @@ class TaskRunner:
                 "assessed": assessed,
                 "hits": len(hits),
                 "failed": failures,
+                "brands_total": len(snapshot.protected_domains),
+                "brands_covered": len(per_brand),
+                "per_brand": per_brand,
             },
         )
 
@@ -539,16 +553,56 @@ class TaskRunner:
     def _generate_candidates(
         self, snapshot: ListSnapshot, limit: int
     ) -> list[tuple[DomainVariant, str]]:
-        """按受保护资产生成候选，返回 ``(候选, 所属品牌域名)``，总量受 ``limit`` 约束。"""
-        remaining = limit
-        candidates: list[tuple[DomainVariant, str]] = []
-        for brand in sorted(snapshot.protected_domains):
-            if remaining <= 0:
-                break
-            generated = self._generator.generate(brand, max_variants=remaining)
-            candidates.extend((variant, brand) for variant in generated)
-            remaining = limit - len(candidates)
-        return candidates[:limit]
+        """按受保护资产**公平轮转**生成候选，返回 ``(候选, 所属品牌域名)``。
+
+        旧实现把整个预算交给排序后的第一个品牌：只要它能生成足够多的候选，
+        后面的品牌永远分不到资源（表现就是「只扫描排最前/最新添加的域名」）。
+        现在的分配规则：
+
+        * 每个品牌先按均分额度预生成一个候选池（上限 ``2 × 均分额度``），
+          然后**逐轮各取一个**，保证同一轮内每个品牌拿到的数量最多差 1；
+        * 某个品牌候选不足时，其余品牌会吸收剩余预算（不会浪费配额）；
+        * 预算小于品牌数时，跨轮次轮换起点，保证多轮内覆盖全部品牌；
+        * 候选域名跨品牌去重，避免同一目标被重复探测。
+        """
+        brands = sorted(snapshot.protected_domains)
+        if not brands or limit <= 0:
+            return []
+
+        offset = self._brand_rotation % len(brands)
+        ordered = brands[offset:] + brands[:offset]
+        # 推进游标：预算小于品牌数时，下一轮正好从这一轮没轮到的品牌开始。
+        self._brand_rotation = (offset + limit) % len(brands)
+
+        # 均分额度向上取整；池子放大一倍用于吸收其他品牌的候选缺口。
+        base = max(1, (limit + len(ordered) - 1) // len(ordered))
+        pool_size = min(limit, base * 2)
+        pools = {
+            brand: self._generator.generate(brand, max_variants=pool_size) for brand in ordered
+        }
+
+        selected: dict[str, tuple[DomainVariant, str]] = {}
+        cursors = dict.fromkeys(ordered, 0)
+        while len(selected) < limit:
+            progressed = False
+            for brand in ordered:
+                if len(selected) >= limit:
+                    break
+                pool = pools[brand]
+                position = cursors[brand]
+                # 跳过已被其他品牌先选走的重复候选。
+                while position < len(pool):
+                    variant = pool[position]
+                    position += 1
+                    if variant.domain in selected:
+                        continue
+                    selected[variant.domain] = (variant, brand)
+                    progressed = True
+                    break
+                cursors[brand] = position
+            if not progressed:
+                break  # 所有品牌的候选池都已耗尽
+        return list(selected.values())
 
     async def _assess(self, raw_url: str) -> Any:
         """评估一个候选目标；失败返回 ``None``（由调用方计入降级）。"""
@@ -558,10 +612,18 @@ class TaskRunner:
             log_event(logger, logging.DEBUG, "候选地址非法，已跳过", error_code=error.code.value)
             return None
 
+        # 后台扫描不在用户点击的关键路径上，可以承担 AI 复核的耗时：
+        # 在判定预算之外再加上单次 AI 超时，只对可疑灰区样本真正多花时间。
         timeout = self._settings.goto.decision_timeout_ms / 1000.0
+        if self._settings.ai.detection_enabled:
+            timeout += self._settings.ai.judgement_timeout_seconds
         try:
             return await asyncio.wait_for(
-                self._assessor.assess(info, protection_level=self._settings.protection_level),
+                self._assessor.assess(
+                    info,
+                    protection_level=self._settings.protection_level,
+                    allow_llm=True,
+                ),
                 timeout=timeout,
             )
         except asyncio.CancelledError:

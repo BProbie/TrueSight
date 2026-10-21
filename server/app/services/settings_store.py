@@ -107,6 +107,7 @@ SCOPE_LABELS: dict[str, str] = {
     "crawler": "抓取与合规",
     "schedule": "周期任务",
     "abuse": "反滥用",
+    "ai": "AI 研判",
     "ui": "界面显示",
 }
 
@@ -398,6 +399,37 @@ MUTABLE_SETTINGS: tuple[SettingSpec, ...] = (
         minimum=0,
         maximum=10_000,
         note="最小值不能大于最大值；保存时会整批校验。",
+    ),
+    # -- AI 研判 ----------------------------------------------------------
+    SettingSpec(
+        key="ai.detection_enabled",
+        path=("ai", "detection_enabled"),
+        label="启用 AI 研判",
+        kind="bool",
+        scope="ai",
+        note="规则评分落在可疑灰区（35–59 分）时，用文本模型复核并最多加 20 分；关闭后不消耗任何模型额度。",
+    ),
+    SettingSpec(
+        key="ai.judgement_timeout_seconds",
+        path=("ai", "judgement_timeout_seconds"),
+        label="单次 AI 研判超时",
+        kind="float",
+        scope="ai",
+        unit="秒",
+        minimum=1,
+        maximum=60,
+        note="超时按能力失败降级（记录「未做 AI 复核」），不会阻塞整体判定。",
+    ),
+    SettingSpec(
+        key="ai.max_text_chars",
+        path=("ai", "max_text_chars"),
+        label="AI 研判文本上限",
+        kind="int",
+        scope="ai",
+        unit="字符",
+        minimum=500,
+        maximum=8000,
+        note="只把正文前 N 个字符发给模型；调小可显著降低 token 消耗。",
     ),
     # -- 界面显示 ---------------------------------------------------------
     SettingSpec(

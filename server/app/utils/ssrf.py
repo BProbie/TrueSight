@@ -298,7 +298,9 @@ class SsrfGuard:
             return ()
         raise SsrfBlockedError(
             "目标域名无法解析，已按安全策略拒绝",
-            detail={"host": host},
+            # 与「命中受限网段」区分开：上层据此给出「无法解析」而不是
+            # 「被安全策略拦截」的文案 —— 后者会把未注册域名误描述成危险地址。
+            detail={"host": host, "reason": "dns_resolve_failed"},
             cause=cause,
         )
 

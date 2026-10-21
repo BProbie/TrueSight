@@ -37,6 +37,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
+from app.core.config import Settings
 from app.core.degradation import (
     Capability,
     CapabilityRegistry,
@@ -64,7 +65,18 @@ from app.engine.analyzers.text_semantic import (
 from app.engine.contracts import SiteAssessment, Verdict
 from app.engine.crawler.fetcher import FetchResult
 from app.engine.dga.screening import DomainSignals, screen_domain
-from app.engine.scoring import ScoreInput, score
+from app.engine.judgement import JudgementResult, LlmJudge, score_boost
+from app.engine.scoring import (
+    DANGEROUS_THRESHOLD,
+    SUSPICIOUS_THRESHOLD,
+    RiskFactor,
+    ScoreInput,
+    ScoreResult,
+    risk_level_for,
+    score,
+    verdict_for,
+)
+from app.llm.registry import LlmRegistry
 from app.services.lists import ListSnapshot
 from app.utils.urls import UrlInfo
 
@@ -72,6 +84,13 @@ logger = get_logger(__name__)
 
 #: 黑名单命中的固定评分（与 ``goto`` 的黑名单快路径保持一致）。
 BLACKLIST_SCORE = 90
+
+#: AI 结论 → 中文标签（写入人可读依据）。
+_AI_VERDICT_LABELS = {
+    "safe": "未发现额外风险",
+    "suspicious": "可疑",
+    "dangerous": "高危",
+}
 
 #: 尚未接入的能力 → 面向用户的降级说明。
 #:
@@ -115,6 +134,13 @@ class ThreatIntelProvider(Protocol):
     async def check(self, host: str) -> bool: ...
 
 
+@runtime_checkable
+class LlmJudgeProvider(Protocol):
+    """AI 研判层（见 :mod:`app.engine.judgement`）；失败请抛项目错误类型。"""
+
+    async def judge(self, *, domain: str, url: str, text: str) -> JudgementResult: ...
+
+
 @dataclass(frozen=True, slots=True)
 class AttemptOutcome[T]:
     """一次能力尝试的结果。"""
@@ -149,6 +175,8 @@ class EngineAssessor:
         tls: TlsInspector | None = None,
         icp: IcpProvider | None = None,
         intel: ThreatIntelProvider | None = None,
+        judge: LlmJudgeProvider | None = None,
+        settings: Settings | None = None,
     ) -> None:
         self._lists = lists
         self._registry = registry
@@ -156,11 +184,21 @@ class EngineAssessor:
         self._tls = tls
         self._icp = icp
         self._intel = intel
+        self._judge = judge
+        #: 读取 ``ai.*`` 开关（运行中可热更新）；测试可省略，视为默认开启。
+        self._settings = settings
 
     # -- 对外 -------------------------------------------------------------
 
-    async def assess(self, url: UrlInfo, *, protection_level: int) -> SiteAssessment:
-        """评估目标站点；任何单点失败都降级为「少做一步」，而不是抛错。"""
+    async def assess(
+        self, url: UrlInfo, *, protection_level: int, allow_llm: bool = False
+    ) -> SiteAssessment:
+        """评估目标站点；任何单点失败都降级为「少做一步」，而不是抛错。
+
+        :param allow_llm: 是否允许调用大模型做「可疑灰区复核」。默认关闭：
+            ``goto`` 的判定有秒级预算，不能把一次模型调用塞进关键路径；
+            后台扫描与人工复核路径显式传 ``True``。
+        """
         plan = build_plan(protection_level, self._registry)
 
         try:
@@ -354,9 +392,6 @@ class EngineAssessor:
 
             self._settle(Capability.SSL_ICP, ssl_ran, executed=executed, skipped=skipped)
 
-        # 6) 计划内但本部署未接入的能力，逐项如实标记为「已跳过」。
-        self._settle_plan(plan.executable, executed=executed, skipped=skipped, notes=notes)
-
         result = score(
             ScoreInput(
                 domain_signals=domain_signals,
@@ -366,6 +401,24 @@ class EngineAssessor:
                 threat_intel_hit=threat_intel_hit,
             )
         )
+
+        # 6) AI 复核（仅可疑灰区；详见 app/engine/judgement.py）。
+        if allow_llm or Capability.LLM_JUDGEMENT in plan.executable:
+            result = await self._apply_ai_judgement(
+                result=result,
+                url=url,
+                plan=plan,
+                fetch_result=fetch_result,
+                allow_llm=allow_llm,
+                executed=executed,
+                skipped=skipped,
+                notes=notes,
+            )
+
+        # 7) 计划内但本部署未接入的能力，逐项如实标记为「已跳过」。
+        #    必须放在 AI 复核之后：否则 LLM_JUDGEMENT 会先被记成「未配置」，
+        #    即使随后真的执行了，也会在依据里留下一条错误的降级说明。
+        self._settle_plan(plan.executable, executed=executed, skipped=skipped, notes=notes)
 
         reasons = list(result.reasons)
         reasons.extend(dict.fromkeys(notes))
@@ -409,6 +462,11 @@ class EngineAssessor:
             skipped_capabilities=tuple(_names(skipped)),
             content_accessible=(fetch_result is not None and fetch_result.ok),
         )
+
+    def set_llm_registry(self, registry: LlmRegistry) -> None:
+        """热替换 AI 研判所用的注册表（管理后台保存供应商后生效）。"""
+        if isinstance(self._judge, LlmJudge):
+            self._judge.set_registry(registry)
 
     # -- 内部：能力步骤 ---------------------------------------------------
 
@@ -462,6 +520,8 @@ class EngineAssessor:
             # 抓取失败的原因差异很大：robots 拒绝、4xx、超时、SSRF 拦截
             # 不能让用户都看到同一句「页面抓取失败」。
             note = _crawler_failure_note(error) or note
+        if capability is Capability.LLM_JUDGEMENT:
+            note = _llm_failure_note(error) or note
         return AttemptOutcome(ok=False, note=note)
 
     @staticmethod
@@ -520,6 +580,151 @@ class EngineAssessor:
             notes.append(
                 PENDING_NOTES.get(capability, f"能力 {capability.value} 尚未接入，本次跳过。")
             )
+
+    # -- AI 研判 -----------------------------------------------------------
+
+    async def _apply_ai_judgement(
+        self,
+        *,
+        result: ScoreResult,
+        url: UrlInfo,
+        plan: ExecutionPlan,
+        fetch_result: FetchResult | None,
+        allow_llm: bool,
+        executed: set[Capability],
+        skipped: set[Capability],
+        notes: list[str],
+    ) -> ScoreResult:
+        """在规则评分之后做一次受控的 AI 复核。
+
+        成本控制（为什么不是每条都调）：只处理可疑灰区（35–59 分）、
+        已有页面文本、且没被判为高危的样本；任何一项不满足都只记录「为什么没调」，
+        绝不静默跳过。AI 只能加分，不能降分。
+        """
+        if self._judge is None:
+            if Capability.LLM_JUDGEMENT in plan.executable:
+                self._mark(
+                    Capability.LLM_JUDGEMENT,
+                    False,
+                    executed=executed,
+                    skipped=skipped,
+                    notes=notes,
+                    note=PENDING_NOTES[Capability.LLM_JUDGEMENT],
+                )
+            return result
+
+        if not allow_llm:
+            # 该能力只出现在 3 级及以上的计划里；快速路径必须如实说明没调用的原因。
+            if Capability.LLM_JUDGEMENT in plan.executable:
+                self._mark(
+                    Capability.LLM_JUDGEMENT,
+                    False,
+                    executed=executed,
+                    skipped=skipped,
+                    notes=notes,
+                    note="本次为快速判定路径，未调用大模型复核（避免超出响应预算）。",
+                )
+            return result
+
+        if self._settings is not None and not self._settings.ai.detection_enabled:
+            self._mark(
+                Capability.LLM_JUDGEMENT,
+                False,
+                executed=executed,
+                skipped=skipped,
+                notes=notes,
+                note="AI 研判已在设置中关闭，本次未做 AI 复核。",
+            )
+            return result
+
+        if fetch_result is None:
+            self._mark(
+                Capability.LLM_JUDGEMENT,
+                False,
+                executed=executed,
+                skipped=skipped,
+                notes=notes,
+                note="未取得页面内容，本次未做 AI 复核。",
+            )
+            return result
+
+        if result.score >= DANGEROUS_THRESHOLD:
+            self._mark(
+                Capability.LLM_JUDGEMENT,
+                False,
+                executed=executed,
+                skipped=skipped,
+                notes=notes,
+                note="规则评分已达高危，本次未调用大模型复核（节省额度）。",
+            )
+            return result
+
+        if result.score < SUSPICIOUS_THRESHOLD:
+            self._mark(
+                Capability.LLM_JUDGEMENT,
+                False,
+                executed=executed,
+                skipped=skipped,
+                notes=notes,
+                note="规则评分未达可疑档，本次未调用大模型复核（节省额度）。",
+            )
+            return result
+
+        judge = self._judge
+        outcome = await self._attempt(
+            Capability.LLM_JUDGEMENT,
+            lambda: judge.judge(domain=url.host, url=url.full_url, text=fetch_result.text),
+            failure_note="大模型研判失败，本次未做 AI 复核。",
+            provider_level=True,
+        )
+        self._mark(
+            Capability.LLM_JUDGEMENT,
+            outcome.ok,
+            executed=executed,
+            skipped=skipped,
+            notes=notes,
+            note=outcome.note,
+        )
+        if not outcome.ok or outcome.value is None:
+            return result
+
+        judgement = outcome.value
+        boost = score_boost(judgement.verdict, judgement.confidence)
+        label = _AI_VERDICT_LABELS.get(judgement.verdict, judgement.verdict)
+        headline = f"AI 研判：{label}（置信度 {judgement.confidence:.0%}）"
+        details = judgement.evidence or (headline,)
+
+        new_score = min(100, result.score + boost)
+        intent = result.intent
+        # 只补「规则没判出来」的意图；不覆盖已有分类，也不降低风险。
+        if intent is Intent.UNKNOWN and judgement.intent is not Intent.UNKNOWN:
+            intent = judgement.intent
+
+        adjusted = ScoreResult(
+            score=new_score,
+            risk_level=risk_level_for(new_score),
+            intent=intent,
+            verdict=verdict_for(new_score),
+            factors=(
+                *result.factors,
+                RiskFactor(name="ai", weight=boost, source="llm", details=details),
+            ),
+            reasons=(*result.reasons, headline),
+            covered_layers=result.covered_layers,
+        )
+        log_event(
+            logger,
+            logging.INFO,
+            "AI 研判已应用",
+            target_host=url.host,
+            ai_verdict=judgement.verdict,
+            confidence=round(judgement.confidence, 3),
+            boost=boost,
+            score=new_score,
+            provider=judgement.provider,
+            model=judgement.model,
+        )
+        return adjusted
 
     # -- 内部：具体步骤 ---------------------------------------------------
 
@@ -598,9 +803,22 @@ def _crawler_failure_note(error: TrueSightError) -> str:
         suffix = f"（HTTP {status}）" if status else ""
         return f"目标站点拒绝自动抓取{suffix}，本次未做内容分析。"
     if error.code is ErrorCode.BLOCKED_SSRF:
-        return "目标地址被安全策略拦截，本次未做内容分析。"
+        if error.detail.get("reason") == "dns_resolve_failed":
+            # 域名没解析出来（未注册 / DNS 暂时故障）与「命中内网黑名单」是两回事；
+            # 它不代表站点危险，更不代表站点一定打不开。
+            return "目标域名无法解析，本次未取得页面内容（可能是域名未注册或 DNS 暂时不可用）。"
+        return "目标地址被安全策略拦截，本次未取得页面内容。"
     if error.code is ErrorCode.UPSTREAM_UNAVAILABLE:
         return "目标站点连接失败或超时，本次未做内容分析。"
+    return ""
+
+
+def _llm_failure_note(error: TrueSightError) -> str:
+    """AI 研判失败的面向用户说明（缺模型与超时必须能区分开）。"""
+    if error.code is ErrorCode.CAPABILITY_UNAVAILABLE:
+        return "未配置可用于 AI 研判的文本模型，本次未做 AI 复核。"
+    if error.code is ErrorCode.UPSTREAM_UNAVAILABLE:
+        return "大模型研判超时或不可用，本次未做 AI 复核。"
     return ""
 
 
@@ -614,6 +832,7 @@ __all__ = [
     "PENDING_NOTES",
     "AttemptOutcome",
     "EngineAssessor",
+    "LlmJudgeProvider",
     "PageFetcher",
     "SnapshotProvider",
     "ThreatIntelProvider",

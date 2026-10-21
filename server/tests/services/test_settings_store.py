@@ -72,6 +72,9 @@ def test_whitelist_covers_the_documented_switches() -> None:
         "report.human_verify_ttl_seconds",
         "ui.findings_page_size",
         "ui.log_page_size",
+        "ai.detection_enabled",
+        "ai.judgement_timeout_seconds",
+        "ai.max_text_chars",
     } <= keys
     # 每个键的路径必须真的能在设置对象上解析出来
     settings = make_settings()
@@ -167,6 +170,27 @@ def test_ui_page_sizes_are_configurable(store: SettingsStore) -> None:
             store.apply({key: 4})
         with pytest.raises(InputError):
             store.apply({key: 201})
+
+
+def test_ai_detection_settings_are_hot_switches(store: SettingsStore) -> None:
+    """AI 研判开关、超时与文本上限都可调，保存后立即写回进程设置。"""
+    views = store.apply(
+        {
+            "ai.detection_enabled": False,
+            "ai.judgement_timeout_seconds": 6.5,
+            "ai.max_text_chars": 1200,
+        }
+    )
+
+    assert {view.scope for view in views} == {"ai"}
+    assert store.settings.ai.detection_enabled is False
+    assert store.settings.ai.judgement_timeout_seconds == 6.5
+    assert store.settings.ai.max_text_chars == 1200
+
+    with pytest.raises(InputError):
+        store.apply({"ai.judgement_timeout_seconds": 0.5})
+    with pytest.raises(InputError):
+        store.apply({"ai.max_text_chars": 100})
 
 
 def test_delay_range_is_validated_across_fields(store: SettingsStore) -> None:

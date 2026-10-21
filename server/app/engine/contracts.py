@@ -90,10 +90,14 @@ class SiteAssessor(Protocol):
 
     name: str
 
-    async def assess(self, url: UrlInfo, *, protection_level: int) -> SiteAssessment:
+    async def assess(
+        self, url: UrlInfo, *, protection_level: int, allow_llm: bool = False
+    ) -> SiteAssessment:
         """评估目标站点。
 
         :param protection_level: 保护等级 0-5，决定投入多少能力。
+        :param allow_llm: 是否允许在可疑灰区调用大模型复核。``goto`` 的判定有
+            秒级预算，默认关闭；后台扫描等可承受更长耗时的路径显式开启。
         :raises TrueSightError: 评估基础设施不可用时；调用方应转换为降级策略。
         """
         ...

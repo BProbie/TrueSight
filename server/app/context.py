@@ -32,6 +32,7 @@ from app.engine.analyzers.ssl_icp import DefaultTlsInspector, NullIcpProvider
 from app.engine.contracts import SiteAssessor
 from app.engine.crawler.fetcher import SafeFetcher
 from app.engine.forensics import EvidenceStore
+from app.engine.judgement import LlmJudge
 from app.engine.pipeline import EngineAssessor
 from app.engine.reporting import ReportingPipeline
 from app.llm.assembly import LlmAssembly, assemble_registry
@@ -127,6 +128,9 @@ class AppContext:
         previous = self.llm_assembly
         self.llm_assembly = assembly
         self.reporting.set_registry(assembly.registry)
+        # 检测内的 AI 研判与报告生成共用同一份路由：保存供应商后两处同时生效。
+        if isinstance(self.assessor, EngineAssessor):
+            self.assessor.set_llm_registry(assembly.registry)
         if previous is not None:
             # 旧注册表已无人使用，立即释放其 HTTP 客户端，避免连接堆积。
             await previous.registry.aclose()
@@ -153,6 +157,10 @@ def build_context(
     lists = ListRepository(database)
     findings = FindingRecorder(database)
 
+    # 引导期注册表：报告生成与检测内 AI 研判共用同一份，避免重复建 HTTP 客户端。
+    # 数据库版本在建表后由 lifespan 通过 ``reload_models`` 热替换。
+    bootstrap_registry = LlmRegistry.from_settings(settings)
+
     engine_fetcher: SafeFetcher | None = None
     if assessor is not None:
         effective_assessor: SiteAssessor = assessor
@@ -167,10 +175,13 @@ def build_context(
             tls=DefaultTlsInspector(timeout=settings.crawler.timeout_seconds),
             # 备案查询默认「明确不可用」：宁可不给结论，也不假装查过（见 ssl_icp 模块说明）。
             icp=NullIcpProvider(),
+            # AI 研判：只对可疑灰区调用，开关与超时可在设置页热更新。
+            judge=LlmJudge(registry=bootstrap_registry, settings=settings),
+            settings=settings,
         )
 
     # 报告链：环境变量引导的注册表（数据库版本在建表后由 lifespan 换上）。
-    reporting = ReportingPipeline(registry=LlmRegistry.from_settings(settings))
+    reporting = ReportingPipeline(registry=bootstrap_registry)
     evidence = EvidenceCollector(
         store=EvidenceStore(settings.data_path("evidence")),
         database=database,

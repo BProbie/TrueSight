@@ -57,7 +57,9 @@ class ScriptedAssessor:
         self._error = error
         self.calls: list[tuple[str, int]] = []
 
-    async def assess(self, url: object, *, protection_level: int) -> SiteAssessment:
+    async def assess(
+        self, url: object, *, protection_level: int, allow_llm: bool = False
+    ) -> SiteAssessment:
         host = getattr(url, "host", "")
         self.calls.append((host, protection_level))
         if self._delay:

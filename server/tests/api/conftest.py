@@ -42,7 +42,9 @@ class ScriptedAssessor:
         self.score = score
         self.calls: list[tuple[str, int]] = []
 
-    async def assess(self, url: Any, *, protection_level: int) -> SiteAssessment:
+    async def assess(
+        self, url: Any, *, protection_level: int, allow_llm: bool = False
+    ) -> SiteAssessment:
         host = getattr(url, "host", "")
         self.calls.append((host, protection_level))
         from app.db.enums import Intent, RiskLevel

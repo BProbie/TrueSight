@@ -16,6 +16,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from app.core.config import Settings
 from app.core.degradation import Capability, CapabilityRegistry
 from app.core.errors import (
     CrawlDeniedError,
@@ -28,6 +29,7 @@ from app.db.enums import Intent, RiskLevel
 from app.engine.analyzers.ssl_icp import IcpRecord, TlsInfo
 from app.engine.contracts import Verdict
 from app.engine.crawler.fetcher import FetchResult
+from app.engine.judgement import JudgementResult, score_boost
 from app.engine.pipeline import BLACKLIST_SCORE, EngineAssessor
 from app.services.lists import ListSnapshot, StaticListRepository
 from app.utils.urls import UrlInfo, normalize_url
@@ -133,6 +135,39 @@ class FakeIntel:
         return self._hit
 
 
+class FakeJudge:
+    """假 AI 研判层：记录调用次数，便于断言「什么情况下不该调」。"""
+
+    name = "fake-judge"
+
+    def __init__(
+        self,
+        result: JudgementResult | None = None,
+        *,
+        error: Exception | None = None,
+    ) -> None:
+        self._result = result or JudgementResult(
+            verdict="dangerous",
+            intent=Intent.PHISHING,
+            confidence=0.9,
+            evidence=("页面要求输入银行卡与密码",),
+            provider="fake",
+            model="fake-model",
+        )
+        self._error = error
+        self.calls: list[str] = []
+
+    async def judge(self, *, domain: str, url: str, text: str) -> JudgementResult:
+        self.calls.append(domain)
+        if self._error is not None:
+            raise self._error
+        return self._result
+
+
+def make_settings(**overrides: object) -> Settings:
+    return Settings(_env_file=None, secret_key="unit-test-key", **overrides)  # type: ignore[arg-type]
+
+
 def build(
     *,
     snap: ListSnapshot | None = None,
@@ -140,6 +175,8 @@ def build(
     tls: object | None = None,
     icp: object | None = None,
     intel: object | None = None,
+    judge: object | None = None,
+    settings: Settings | None = None,
     registry: CapabilityRegistry | None = None,
 ) -> EngineAssessor:
     return EngineAssessor(
@@ -149,6 +186,8 @@ def build(
         tls=tls,  # type: ignore[arg-type]
         icp=icp,  # type: ignore[arg-type]
         intel=intel,  # type: ignore[arg-type]
+        judge=judge,  # type: ignore[arg-type]
+        settings=settings,
     )
 
 
@@ -160,8 +199,14 @@ FULL_DEPS = {
 }
 
 
-async def assess(assessor: EngineAssessor, url: str = TARGET, *, level: int = 2):
-    return await assessor.assess(normalize_url(url), protection_level=level)
+async def assess(
+    assessor: EngineAssessor,
+    url: str = TARGET,
+    *,
+    level: int = 2,
+    allow_llm: bool = False,
+):
+    return await assessor.assess(normalize_url(url), protection_level=level, allow_llm=allow_llm)
 
 
 # ---------------------------------------------------------------------------
@@ -232,21 +277,135 @@ async def test_plan_invariant_every_requested_capability_is_accounted_for() -> N
     assert result.factors["requested"] == sorted(result.factors["requested"])
 
 
+#: 品牌仿冒页（品牌标题 + 密码框 + 投资话术）。规则评分落在可疑灰区，
+#: 用来验证 AI 复核的触发与加分行为。
+BRAND_HTML = (
+    "<html lang='zh-CN'><head><title>Example 官方登录</title>"
+    "<meta name='description' content='Example 官方投资平台'></head>"
+    "<body><form><input type='password' name='pwd'></form>"
+    "<p>请输入密码，稳赚不赔的投资理财，充值提现，导师带单</p></body></html>"
+)
+
+
+def gray_zone_deps(**overrides: object) -> dict[str, object]:
+    """灰区样本的依赖组合；可按需替换 fetcher / intel。"""
+    deps: dict[str, object] = {
+        "fetcher": make_fetcher(BRAND_HTML),
+        "tls": FakeTls(),
+        "icp": FakeIcp(None),
+    }
+    deps.update(overrides)
+    return deps
+
+
 async def test_brand_impersonation_page_raises_suspicion() -> None:
     """品牌仿冒页（品牌标题 + 密码框 + 投资话术）应被判为可疑。"""
-    html = (
-        "<html lang='zh-CN'><head><title>Example 官方登录</title>"
-        "<meta name='description' content='Example 官方投资平台'></head>"
-        "<body><form><input type='password' name='pwd'></form>"
-        "<p>请输入密码，稳赚不赔的投资理财，充值提现，导师带单</p></body></html>"
-    )
-    assessor = build(**{**FULL_DEPS, "fetcher": make_fetcher(html)})  # type: ignore[arg-type]
+    assessor = build(**{**FULL_DEPS, "fetcher": make_fetcher(BRAND_HTML)})  # type: ignore[arg-type]
     result = await assess(assessor)
 
     assert result.verdict is Verdict.SUSPICIOUS
     assert result.score >= 35
     assert result.intent is Intent.INVESTMENT_FRAUD
     assert any("标题直接使用" in reason for reason in result.reasons)
+
+
+# ---------------------------------------------------------------------------
+# AI 研判（可疑灰区复核）
+# ---------------------------------------------------------------------------
+
+
+async def test_ai_judgement_boosts_gray_zone_and_is_explainable() -> None:
+    """灰区样本调用 AI，加分写回评分因子，且依据可读。"""
+    baseline = await assess(build(**gray_zone_deps()))  # type: ignore[arg-type]
+    assert 35 <= baseline.score < 60  # 前提：样本确实在灰区
+
+    judge = FakeJudge()
+    result = await assess(
+        build(**gray_zone_deps(judge=judge)),  # type: ignore[arg-type]
+        allow_llm=True,
+    )
+
+    assert judge.calls == ["example-login.top"]
+    assert "llm_judgement" in result.executed_capabilities
+    assert result.score == min(100, baseline.score + score_boost("dangerous", 0.9))
+    assert result.score > baseline.score
+    ai_factors = [item for item in result.factors["score"]["factors"] if item["name"] == "ai"]
+    assert ai_factors
+    assert ai_factors[0]["weight"] == result.score - baseline.score
+    assert any("AI 研判" in reason for reason in result.reasons)
+
+
+async def test_ai_judgement_never_lowers_the_rule_score() -> None:
+    """模型认为安全时只记录依据、不加分；绝不能把规则分降下来。"""
+    baseline = await assess(build(**gray_zone_deps()))  # type: ignore[arg-type]
+    judge = FakeJudge(JudgementResult(verdict="safe", intent=Intent.UNKNOWN, confidence=1.0))
+
+    result = await assess(
+        build(**gray_zone_deps(judge=judge)),  # type: ignore[arg-type]
+        allow_llm=True,
+    )
+
+    assert result.score == baseline.score
+    assert result.verdict is baseline.verdict
+    ai_factors = [item for item in result.factors["score"]["factors"] if item["name"] == "ai"]
+    assert ai_factors and ai_factors[0]["weight"] == 0
+
+
+async def test_ai_judgement_is_not_called_on_the_fast_path() -> None:
+    """goto 的快速路径默认不调模型（否则秒级预算必被超时拖垮）。"""
+    judge = FakeJudge()
+
+    result = await assess(build(**gray_zone_deps(judge=judge)))  # type: ignore[arg-type]
+
+    assert judge.calls == []
+    assert "llm_judgement" not in result.executed_capabilities
+    assert "llm_judgement" not in result.skipped_capabilities
+
+
+async def test_ai_judgement_skips_already_dangerous_samples() -> None:
+    """已经判为高危的样本不再消耗额度，并如实说明原因。"""
+    deps = gray_zone_deps(intel=FakeIntel(True))
+    baseline = await assess(build(**deps))  # type: ignore[arg-type]
+    assert baseline.score >= 60  # 前提：规则已判定高危
+
+    judge = FakeJudge()
+    result = await assess(
+        build(**{**deps, "judge": judge}),  # type: ignore[arg-type]
+        allow_llm=True,
+    )
+
+    assert judge.calls == []
+    assert "llm_judgement" in result.skipped_capabilities
+    assert any("节省额度" in reason for reason in result.reasons)
+
+
+async def test_ai_judgement_failure_degrades_visibly() -> None:
+    """模型失败只降级 AI 这一步，分数与其余结论不受影响。"""
+    baseline = await assess(build(**gray_zone_deps()))  # type: ignore[arg-type]
+    judge = FakeJudge(error=UpstreamError("模型超时"))
+
+    result = await assess(
+        build(**gray_zone_deps(judge=judge)),  # type: ignore[arg-type]
+        allow_llm=True,
+    )
+
+    assert "llm_judgement" in result.skipped_capabilities
+    assert result.score == baseline.score
+    assert any("未做 AI 复核" in reason for reason in result.reasons)
+
+
+async def test_ai_judgement_can_be_disabled_by_setting() -> None:
+    """设置页关闭后立即回到纯规则路径，不产生任何模型调用。"""
+    judge = FakeJudge()
+    settings = make_settings(ai={"detection_enabled": False})
+
+    result = await assess(
+        build(**gray_zone_deps(judge=judge, settings=settings)),  # type: ignore[arg-type]
+        allow_llm=True,
+    )
+
+    assert judge.calls == []
+    assert any("设置中关闭" in reason for reason in result.reasons)
 
 
 async def test_threat_intel_hit_alone_reaches_suspicious() -> None:
@@ -290,7 +449,8 @@ async def test_crawl_failure_degrades_without_aborting() -> None:
     [
         (CrawlDeniedError("robots 不允许"), "robots.txt"),
         (UpstreamRejectedError("403", detail={"status_code": 403}), "HTTP 403"),
-        (SsrfBlockedError("内网地址"), "安全策略拦截"),
+        (SsrfBlockedError("内网地址", detail={"reason": "命中受限网段"}), "安全策略拦截"),
+        (SsrfBlockedError("无法解析", detail={"reason": "dns_resolve_failed"}), "域名无法解析"),
         (UpstreamError("超时"), "连接失败或超时"),
     ],
 )

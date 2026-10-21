@@ -467,9 +467,21 @@ async function clearFindings() {
 // -- 展示辅助 --------------------------------------------------------------
 
 function accessibleLabel(value: boolean | null): string {
-  if (value === true) return '可访问';
-  if (value === false) return '不可访问';
+  if (value === true) return '已取得内容';
+  // 「抓取没拿到内容」不等于「站点打不开」：可能是 robots 拒绝、403 反爬或
+  // DNS 解析失败。用「未取得内容」描述我们观察到的事实，避免误称站点不可访问。
+  if (value === false) return '未取得内容';
   return '未抓取';
+}
+
+/** 未取得内容时，把具体原因放到徽标的 title 上，便于一眼看到是反爬还是解析失败。 */
+function accessibleHint(finding: FindingView): string {
+  if (finding.content_accessible !== false) return '';
+  return (
+    finding.reasons.find(
+      (reason) => reason.includes('未做内容分析') || reason.includes('未取得页面内容'),
+    ) ?? '本次未取得页面内容，具体原因见详情。'
+  );
 }
 
 function accessibleClass(value: boolean | null): string {
@@ -508,6 +520,7 @@ const REASON_GROUP_LABELS: Record<string, string> = {
   text: '页面内容',
   tls: '证书与传输',
   icp: 'ICP 备案',
+  ai: 'AI 研判',
   blacklist: '名单命中',
   threat_intel: '威胁情报',
   tld_impersonation_floor: '品牌同名策略',
@@ -519,6 +532,7 @@ const REASON_GROUP_ORDER = [
   'text',
   'tls',
   'icp',
+  'ai',
   'blacklist',
   'threat_intel',
   'tld_impersonation_floor',
@@ -739,14 +753,14 @@ onMounted(refreshAll);
     <table class="findings-table">
       <!-- 固定列宽：展开行不参与宽度计算，避免展开/收起时各列左右跳动。 -->
       <colgroup>
-        <col style="width: 25%" />
+        <col style="width: 23%" />
         <col style="width: 9%" />
         <col style="width: 11%" />
         <col style="width: 7%" />
         <col style="width: 11%" />
         <col style="width: 10%" />
-        <col style="width: 16%" />
-        <col style="width: 11%" />
+        <col style="width: 14%" />
+        <col style="width: 15%" />
       </colgroup>
       <thead>
         <tr>
@@ -775,16 +789,34 @@ onMounted(refreshAll);
             <td>{{ intentLabel(finding.intent) }}</td>
             <td>{{ finding.score }}</td>
             <td>
-              <span class="badge" :class="accessibleClass(finding.content_accessible)">
+              <span
+                class="badge"
+                :class="accessibleClass(finding.content_accessible)"
+                :title="accessibleHint(finding)"
+              >
                 {{ accessibleLabel(finding.content_accessible) }}
               </span>
             </td>
             <td>{{ statusLabel(finding.status) }}</td>
             <td class="muted">{{ formatTime(finding.last_seen_at) }}</td>
             <td>
-              <button class="ghost small" type="button" @click="toggleDetail(finding)">
-                {{ expandedIds.has(finding.id) ? '收起' : '详情' }}
-              </button>
+              <div class="row-actions">
+                <!-- 直接开在条目上：不必先展开详情才能访问目标站点。 -->
+                <a
+                  v-if="targetUrl(finding)"
+                  class="button-link"
+                  :href="targetUrl(finding)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  referrerpolicy="no-referrer"
+                  title="在新标签页打开目标网址；站点内容不可信，请谨慎操作"
+                >
+                  打开网址
+                </a>
+                <button class="ghost small" type="button" @click="toggleDetail(finding)">
+                  {{ expandedIds.has(finding.id) ? '收起' : '详情' }}
+                </button>
+              </div>
             </td>
           </tr>
           <tr v-if="expandedIds.has(finding.id)" class="detail-row">
@@ -825,17 +857,6 @@ onMounted(refreshAll);
                     >
                       处置并生成举报留痕
                     </button>
-                    <a
-                      v-if="targetUrl(detailsById[finding.id])"
-                      class="button-link"
-                      :href="targetUrl(detailsById[finding.id])"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      referrerpolicy="no-referrer"
-                      title="在新标签页打开目标网址；站点内容不可信，请谨慎操作"
-                    >
-                      打开网址
-                    </a>
                   </div>
 
                   <dl class="detail-grid">

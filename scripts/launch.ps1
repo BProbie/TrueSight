@@ -58,23 +58,80 @@ if (-not (Test-Path $envFile)) {
 }
 
 # -- 3) 前端（可选，失败不阻塞）--------------------------------------------
-$webDist = Join-Path $frontend "apps\web-client\dist\index.html"
-$adminDist = Join-Path $frontend "apps\admin-console\dist\index.html"
-$needBuild = -not (Test-Path $webDist) -or (-not (Test-Path $adminDist) -and $Mode -eq "local")
+#
+# 只判断「产物是否存在」是不够的：git pull 更新了前端源码而 dist 还在时，
+# 服务会继续挂载旧页面，用户看到的永远是更新前的界面。这里改成比较**源文件
+# 与产物的时间戳**：只要任一源文件比产物新，就重建。不依赖 git（打包 exe、
+# 解压压缩包等场景没有 .git），因此 git pull / 手工改文件都能被识别。
+function Get-NewestWriteTime {
+    param([string[]]$Paths)
+    $newest = [datetime]::MinValue
+    foreach ($path in $Paths) {
+        if (-not (Test-Path $path)) { continue }
+        $item = Get-Item $path
+        if ($item.PSIsContainer) {
+            foreach ($file in (Get-ChildItem -Path $path -Recurse -File -ErrorAction SilentlyContinue)) {
+                if ($file.LastWriteTime -gt $newest) { $newest = $file.LastWriteTime }
+            }
+        } elseif ($item.LastWriteTime -gt $newest) {
+            $newest = $item.LastWriteTime
+        }
+    }
+    return $newest
+}
+
+function Get-DistStamp {
+    param([string]$App)
+    $dist = Join-Path $frontend "apps\$App\dist"
+    if (-not (Test-Path $dist)) { return $null }
+    return Get-NewestWriteTime -Paths @($dist)
+}
+
+$sourcePaths = @(
+    (Join-Path $frontend "package.json"),
+    (Join-Path $frontend "package-lock.json"),
+    (Join-Path $frontend "packages\shared\src"),
+    (Join-Path $frontend "packages\shared\package.json")
+)
+foreach ($app in @("web-client", "admin-console")) {
+    $appRoot = Join-Path $frontend "apps\$app"
+    $sourcePaths += @(
+        (Join-Path $appRoot "src"),
+        (Join-Path $appRoot "index.html"),
+        (Join-Path $appRoot "vite.config.ts"),
+        (Join-Path $appRoot "vite.config.js"),
+        (Join-Path $appRoot "package.json")
+    )
+}
+$sourceStamp = Get-NewestWriteTime -Paths $sourcePaths
+$webStamp = Get-DistStamp "web-client"
+$adminStamp = Get-DistStamp "admin-console"
+
+$needBuild = ($null -eq $webStamp) -or ($sourceStamp -gt $webStamp)
+if ($Mode -eq "local") {
+    $needBuild = $needBuild -or ($null -eq $adminStamp) -or ($sourceStamp -gt $adminStamp)
+}
 
 if ($needBuild -and -not $NoBuild) {
     if (Get-Command npm -ErrorAction SilentlyContinue) {
-        Step "构建前端页面（首次运行需要一两分钟）"
+        Step "构建前端页面（源码有更新或尚无产物）"
         Push-Location $frontend
         try {
             # 某些环境默认 npm 缓存目录不可写；用仓库内缓存避免权限问题
             $env:npm_config_cache = Join-Path $frontend ".npm-cache"
-            if (-not (Test-Path (Join-Path $frontend "node_modules"))) {
+            # 依赖也可能随 git pull 变化：lockfile 比 node_modules 新就重新安装。
+            $nodeModules = Join-Path $frontend "node_modules"
+            $lockFile = Join-Path $frontend "package-lock.json"
+            $needInstall = -not (Test-Path $nodeModules)
+            if (-not $needInstall -and (Test-Path $lockFile)) {
+                $needInstall = (Get-Item $lockFile).LastWriteTime -gt (Get-Item $nodeModules).LastWriteTime
+            }
+            if ($needInstall) {
                 npm install --no-audit --no-fund
             }
             npm run build
         } catch {
-            Warn "前端构建失败：页面不可用，但接口与检测能力不受影响"
+            Warn "前端构建失败：页面可能仍是旧版，但接口与检测能力不受影响"
         } finally {
             Pop-Location
         }
@@ -82,7 +139,9 @@ if ($needBuild -and -not $NoBuild) {
         Warn "未找到 Node，跳过前端构建（接口可用，只是没有页面）"
     }
 } elseif ($needBuild) {
-    Warn "已跳过前端构建（-NoBuild）；页面可能 404，接口不受影响"
+    Warn "已跳过前端构建（-NoBuild）；页面可能 404 或仍是旧版，接口不受影响"
+} else {
+    Write-Host "前端产物已是最新（源码未更新，跳过构建）" -ForegroundColor DarkGray
 }
 
 # -- 4) 启动 ----------------------------------------------------------------

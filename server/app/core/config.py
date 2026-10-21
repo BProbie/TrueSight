@@ -134,6 +134,22 @@ class ScheduleSettings(BaseModel):
     max_assessments_per_run: int = Field(default=30, ge=1, le=1000)
 
 
+class AiSettings(BaseModel):
+    """AI 研判的成本与范围控制。
+
+    只对「规则评分落在可疑灰区」的样本调用文本模型，并且结果只允许加分。
+    这里的参数都可以在管理后台热更新：关掉开关后，检测立刻回到纯规则路径，
+    不消耗任何模型额度。
+    """
+
+    #: 是否启用 AI 研判（检测加分）。默认开启，但没有配置文本模型时会明确降级。
+    detection_enabled: bool = True
+    #: 单次研判超时；超过即按能力失败处理（记录降级，不阻塞整体判定）。
+    judgement_timeout_seconds: float = Field(default=12.0, gt=0, le=60)
+    #: 发给模型的页面文本上限（字符）；越小越省 token。
+    max_text_chars: int = Field(default=2000, ge=500, le=8000)
+
+
 class UiSettings(BaseModel):
     """管理后台列表的显示偏好。
 
@@ -253,6 +269,7 @@ class Settings(BaseSettings):
     abuse: AbuseSettings = Field(default_factory=AbuseSettings)
     crawler: CrawlerSettings = Field(default_factory=CrawlerSettings)
     schedule: ScheduleSettings = Field(default_factory=ScheduleSettings)
+    ai: AiSettings = Field(default_factory=AiSettings)
     ui: UiSettings = Field(default_factory=UiSettings)
     ssrf: SsrfSettings = Field(default_factory=SsrfSettings)
     llm: LlmSettings = Field(default_factory=LlmSettings)

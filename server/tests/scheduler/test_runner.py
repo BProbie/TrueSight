@@ -93,10 +93,15 @@ class ScriptedAssessor:
         )
         self._fail_all = fail_all
         self.calls: list[str] = []
+        #: 后台扫描必须允许 AI 复核（``allow_llm=True``）。
+        self.llm_calls: list[bool] = []
 
-    async def assess(self, url: Any, *, protection_level: int) -> SiteAssessment:
+    async def assess(
+        self, url: Any, *, protection_level: int, allow_llm: bool = False
+    ) -> SiteAssessment:
         host = getattr(url, "host", "")
         self.calls.append(host)
+        self.llm_calls.append(allow_llm)
         if self._fail_all:
             raise UpstreamError("脚本化失败")
         return SiteAssessment(
@@ -115,7 +120,7 @@ class HangingAssessor:
     name = "hanging"
 
     async def assess(
-        self, url: Any, *, protection_level: int
+        self, url: Any, *, protection_level: int, allow_llm: bool = False
     ) -> SiteAssessment:  # pragma: no cover
         await asyncio.sleep(30)
         raise AssertionError("不应抵达")
@@ -296,6 +301,8 @@ async def test_typosquat_scan_generates_probes_and_records_hits(database: Databa
     assert outcome.status is TaskStatus.SUCCEEDED
     assert 0 < outcome.scanned <= 5
     assert len(assessor.calls) == outcome.scanned
+    # 后台扫描允许 AI 复核（可疑灰区才真正调用；此处只验证传参）。
+    assert assessor.llm_calls == [True] * outcome.scanned
     # 候选去重且绝不包含受保护资产本身
     assert len(set(assessor.calls)) == len(assessor.calls)
     assert "example.com" not in assessor.calls
@@ -304,6 +311,50 @@ async def test_typosquat_scan_generates_probes_and_records_hits(database: Databa
     assert outcome.skipped == ()
     assert outcome.details["variants"] <= 5
     assert outcome.details["hits"] == outcome.findings
+
+
+async def test_typosquat_scan_allocates_budget_fairly_across_brands(
+    database: Database,
+) -> None:
+    """多个受保护域名时，候选预算必须均分，而不是被排序靠前的品牌独占。"""
+    runner, assessor = make_runner(
+        database,
+        settings=make_settings(schedule={"max_probe_per_scan": 9}),
+        snapshot_value=snapshot(protected=("alpha.com", "beta.com", "gamma.com")),
+    )
+
+    outcome = await runner.run(TaskKind.TYPOSQUAT_SCAN)
+
+    assert outcome.scanned == 9
+    assert outcome.details["brands_total"] == 3
+    assert outcome.details["brands_covered"] == 3
+    assert outcome.details["per_brand"] == {
+        "alpha.com": 3,
+        "beta.com": 3,
+        "gamma.com": 3,
+    }
+    # 评估范围确实覆盖了三个品牌，而不是只扫第一个。
+    assert len(assessor.calls) == 9
+
+
+async def test_typosquat_scan_rotates_brands_when_budget_is_smaller_than_brand_count(
+    database: Database,
+) -> None:
+    """预算小于品牌数时，跨轮次轮换起点，保证多轮内覆盖全部品牌。"""
+    runner, _assessor = make_runner(
+        database,
+        settings=make_settings(schedule={"max_probe_per_scan": 2}),
+        snapshot_value=snapshot(protected=("a1.com", "b1.com", "c1.com", "d1.com")),
+    )
+
+    first = await runner.run(TaskKind.TYPOSQUAT_SCAN)
+    second = await runner.run(TaskKind.TYPOSQUAT_SCAN)
+
+    first_brands = set(first.details["per_brand"])
+    second_brands = set(second.details["per_brand"])
+    assert first_brands == {"a1.com", "b1.com"}
+    assert second_brands == {"c1.com", "d1.com"}
+    assert first_brands.isdisjoint(second_brands)
 
 
 async def test_typosquat_scan_skips_without_protected_assets(database: Database) -> None:

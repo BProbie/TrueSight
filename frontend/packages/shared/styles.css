@@ -1322,6 +1322,14 @@ table.compact td {
   margin-top: 2px;
 }
 
+/* 行内操作区：打开网址与详情并排，窄列时自动换行。 */
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
 /* 详情操作里的「打开网址」是链接而不是按钮（新标签页打开，不触发 fetch）。 */
 a.button-link {
   display: inline-flex;

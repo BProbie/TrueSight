@@ -478,7 +478,7 @@ def test_settings_reset_requires_confirmation_and_restores_defaults(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["reset"] == body["total"] == 29
+    assert body["reset"] == body["total"] == 32
     assert settings.protection_level == 2
     assert settings.schedule.enabled is False
     assert all(item["source"] == "default" for item in body["items"])

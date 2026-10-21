@@ -63,7 +63,10 @@ CORE_AI_PURPOSES: tuple[str, ...] = (
 AI_PURPOSE_DEGRADATION: dict[str, str] = {
     LlmPurpose.VISION.name: "视觉研判跳过：截图不参与比对，评分只依据域名、证书与文本。",
     LlmPurpose.SOURCE.name: "源码线索抽取跳过：表单与外链线索缺失，研判依据变少。",
-    LlmPurpose.TEXT.name: "文本语义研判跳过：正文只做关键词规则匹配，长篇诱导话术可能漏判。",
+    LlmPurpose.TEXT.name: (
+        "AI 语义复核跳过：可疑灰区只能依据规则评分，伪装较好的站点可能漏判；"
+        "其余检测与报告不受影响。"
+    ),
     LlmPurpose.REPORT.name: "报告生成回落到内置规则模板：结构完整，但没有模型撰写的叙述。",
 }
 
@@ -89,7 +92,7 @@ AI_FEATURES: tuple[dict[str, str], ...] = (
     },
     {
         "key": "text",
-        "label": "正文语义研判",
+        "label": "正文语义研判（可疑灰区复核）",
         "purpose": LlmPurpose.TEXT.name,
         "without_ai": AI_PURPOSE_DEGRADATION[LlmPurpose.TEXT.name],
     },
@@ -134,7 +137,10 @@ PURPOSE_GUIDE: tuple[PurposeGuide, ...] = (
     PurposeGuide(
         key=LlmPurpose.TEXT.name,
         label="文本研判（TEXT）",
-        description="对标题与正文做语义判断，识别诱导话术、冒充声明与品牌冒用。",
+        description=(
+            "对标题与正文做语义判断。规则评分落在可疑灰区（35–59 分）时做一次 AI 复核，"
+            "识别规则词表漏掉的诱导话术与冒充声明；按置信度最多加 20 分，且只升不降。"
+        ),
         recommended=True,
     ),
     PurposeGuide(

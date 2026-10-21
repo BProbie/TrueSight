@@ -200,6 +200,8 @@ def test_resolve_failure_blocks_by_default() -> None:
         guard.assert_allowed(info)
     assert excinfo.value.code.value == "blocked_ssrf"
     assert excinfo.value.detail["host"] == "unresolvable.example"
+    # 解析失败有独立原因标记：上层据此区分「域名没解析」与「命中受限网段」。
+    assert excinfo.value.detail["reason"] == "dns_resolve_failed"
     # 公网可见文案里不允许出现目标主机名
     assert "unresolvable.example" not in excinfo.value.to_dict()["message"]
 

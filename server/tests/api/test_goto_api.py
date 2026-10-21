@@ -127,7 +127,9 @@ def test_assessor_failure_degrades_instead_of_failing(
     class BrokenAssessor:
         name = "broken"
 
-        async def assess(self, url: object, *, protection_level: int) -> object:
+        async def assess(
+            self, url: object, *, protection_level: int, allow_llm: bool = False
+        ) -> object:
             raise RuntimeError("engine down")
 
     relaxed = settings.model_copy(update={"protection_level": 1})

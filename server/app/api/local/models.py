@@ -69,7 +69,7 @@ async def delete_model(
 
 @router.post("/api/v1/admin/models/reload", summary="重新装配大模型注册表")
 async def reload_models(context: ContextDep) -> dict[str, object]:
-    """按数据库记录重新装配注册表并热切换到报告生成链。
+    """按数据库记录重新装配注册表并热切换到报告生成链与检测内 AI 研判。
 
     没有任何可用供应商时保持现有注册表不变（宁可继续用环境变量引导的那个，
     也不让「一条配置写错」升级成「大模型整体不可用」）。

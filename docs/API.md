@@ -188,7 +188,7 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 | PUT | `/api/v1/admin/settings` | `{values: {key: value}}`，**先全量校验再落库**，任一项非法则整批拒绝 |
 | POST | `/api/v1/admin/settings/reset?confirm=true` | 恢复全部可调设置到部署基线（启动时的 `.env` / 代码默认值）。必须显式 `confirm=true`；只清除参数覆盖，**不删除**资产、名单、模型供应商与日志；写 `settings.reset` 审计 |
 
-可改的键是白名单（共 29 项，按 `scope` 分组）：
+可改的键是白名单（共 32 项，按 `scope` 分组）：
 
 * `basic`：`protection_level`、`goto.decision_timeout_ms`、`goto.max_redirect_hops`、
   `goto.ticket_ttl_seconds`、`goto.human_verify_from_level`；
@@ -199,6 +199,9 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 * `abuse`：`rate_per_minute`、`burst`、`suspicious_delay_ms_min/max`；
 * `report`：`report.human_verify_ttl_seconds`（举报人机验证票据有效期，30–3600 秒）。
   与 `goto.ticket_ttl_seconds` 相互独立；每次签发时读取当前值，保存后立即生效。
+* `ai`：`ai.detection_enabled`（是否启用可疑灰区 AI 复核）、
+  `ai.judgement_timeout_seconds`（1–60 秒）、`ai.max_text_chars`（500–8000 字符）。
+  关闭后检测立即回到纯规则路径，不产生任何模型调用。
 * `ui`：`ui.findings_page_size`、`ui.log_page_size`（列表每页条数，5–200，默认 10）。
   日志页在加载时读取；保存后回到日志页点「刷新」即按新条数分页。
 
