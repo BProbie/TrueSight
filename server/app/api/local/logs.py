@@ -29,6 +29,34 @@ router = APIRouter(tags=["admin"])
 #: 可查询的日志类别（与 ``AdminService.logs`` 支持的取值一一对应）。
 LOG_KINDS: tuple[str, ...] = ("tasks", "audit", "abuse", "submissions")
 
+#: 单次任务最多返回的命中 id 数（与 ``schedule.max_findings_per_run`` 的上限一致）。
+MAX_FINDING_IDS = 500
+
+
+def _parse_ids(raw: str) -> list[int] | None:
+    """把 ``1,2,3`` 解析成去重后的正整数列表；空串表示不过滤。"""
+    text = (raw or "").strip()
+    if not text:
+        return None
+    parsed: list[int] = []
+    seen: set[int] = set()
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            value = int(part)
+        except ValueError as exc:
+            raise InputError("ids 必须是逗号分隔的正整数") from exc
+        if value <= 0:
+            raise InputError("ids 必须是逗号分隔的正整数")
+        if value not in seen:
+            seen.add(value)
+            parsed.append(value)
+        if len(parsed) >= MAX_FINDING_IDS:
+            break
+    return parsed
+
 
 @router.get("/api/v1/admin/logs/{kind}", summary="日志查询（任务 / 审计 / 举报留痕 / 投稿）")
 async def logs(
@@ -126,6 +154,9 @@ async def findings(
     sort_order: Annotated[
         str, Query(pattern="^(asc|desc)$", description="asc 升序 / desc 降序")
     ] = ("desc"),
+    ids: Annotated[
+        str, Query(description="只查询这些命中 id（逗号分隔，用于展示单次任务成果）")
+    ] = "",
 ) -> dict[str, object]:
     """返回命中记录（不含报告正文），``total`` 为过滤后的总数。"""
     page = admin.findings_page(
@@ -139,6 +170,7 @@ async def findings(
         accessible=accessible,
         sort_by=sort_by,
         sort_order=sort_order,
+        ids=_parse_ids(ids),
     )
     return {
         "items": page["items"],

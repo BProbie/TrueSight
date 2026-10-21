@@ -60,9 +60,10 @@ async def update_asset(
     admin: AdminServiceDep,
     client_key: ClientKeyDep,
 ) -> dict[str, object]:
-    """更新品牌名、关键词、启停与备注。"""
+    """更新域名、品牌名、关键词、启停与备注。"""
     return admin.update_asset(
         asset_id,
+        value=payload.value,
         label=payload.label,
         brand_keywords=payload.brand_keywords,
         enabled=payload.enabled,

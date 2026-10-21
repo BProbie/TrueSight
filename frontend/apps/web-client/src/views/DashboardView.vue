@@ -47,6 +47,10 @@ onMounted(load);
       </div>
     </div>
     <p v-if="error" class="bad">{{ error }}</p>
+    <div v-if="!stats && loading" class="loading-block">
+      <span class="loading-spinner" aria-hidden="true"></span>
+      正在读取脱敏态势数据…
+    </div>
   </section>
 
   <template v-if="stats">

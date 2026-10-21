@@ -70,6 +70,8 @@ def test_whitelist_covers_the_documented_switches() -> None:
         "abuse.suspicious_delay_ms_min",
         "abuse.suspicious_delay_ms_max",
         "report.human_verify_ttl_seconds",
+        "report.standing_ticket_enabled",
+        "report.standing_ticket",
         "ui.findings_page_size",
         "ui.log_page_size",
         "ai.detection_enabled",
@@ -170,6 +172,30 @@ def test_ui_page_sizes_are_configurable(store: SettingsStore) -> None:
             store.apply({key: 4})
         with pytest.raises(InputError):
             store.apply({key: 201})
+
+
+def test_standing_ticket_is_configurable_and_validated(store: SettingsStore) -> None:
+    """常驻票据可人工修改；长度/类型/控制字符都必须在保存时拦住。"""
+    views = store.apply(
+        {
+            "report.standing_ticket_enabled": True,
+            "report.standing_ticket": "  unit-standing-ticket  ",
+        }
+    )
+
+    assert {view.scope for view in views} == {"report"}
+    assert store.settings.report.standing_ticket_enabled is True
+    assert store.settings.report.standing_ticket == "unit-standing-ticket"
+
+    # 空串用于清空票据，必须允许。
+    assert store.apply({"report.standing_ticket": "  "})[0].value == ""
+
+    with pytest.raises(InputError):
+        store.apply({"report.standing_ticket": "short"})  # 少于 8 个字符
+    with pytest.raises(InputError):
+        store.apply({"report.standing_ticket": 123})  # 必须是文本
+    with pytest.raises(InputError):
+        store.apply({"report.standing_ticket": "bad\nline-value"})
 
 
 def test_ai_detection_settings_are_hot_switches(store: SettingsStore) -> None:

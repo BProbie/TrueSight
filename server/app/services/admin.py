@@ -40,7 +40,11 @@ from sqlalchemy import case, delete, func, or_, select, update
 
 from app import RELEASE_STAGE, __version__
 from app.core.config import Settings
-from app.core.degradation import CapabilityRegistry
+from app.core.degradation import (
+    CAPABILITY_LABELS,
+    CAPABILITY_STATE_LABELS,
+    CapabilityRegistry,
+)
 from app.core.errors import ConflictError, InputError, NotFoundError, TrueSightError
 from app.core.logging import get_logger, log_event
 from app.core.security import SecretBox, SecurityServices, hash_identifier, mask_secret
@@ -94,7 +98,7 @@ from app.services.log_export import (
     to_csv,
     to_json,
 )
-from app.services.settings_store import SettingsStore
+from app.services.settings_store import SettingsStore, is_secret_setting
 from app.utils.urls import normalize_url
 
 logger = get_logger(__name__)
@@ -273,7 +277,10 @@ class AdminService:
         return [
             {
                 "capability": capability.value,
+                # 中文主文案 + 英文稳定标识：界面以中文为主，排查时仍能对上日志。
+                "label": CAPABILITY_LABELS.get(capability, capability.value),
                 "state": status.state.value,
+                "state_label": CAPABILITY_STATE_LABELS.get(status.state, status.state.value),
                 "reason": status.reason,
                 "failures": status.failures,
                 "manual": status.manual,
@@ -581,6 +588,7 @@ class AdminService:
         self,
         asset_id: int,
         *,
+        value: str | None = None,
         label: str | None = None,
         brand_keywords: Sequence[str] | None = None,
         enabled: bool | None = None,
@@ -588,14 +596,26 @@ class AdminService:
         client_key: str = "",
         actor: str = "local-admin",
     ) -> dict[str, Any]:
-        """更新资产（品牌名、关键词、启停、备注）。
+        """更新资产（域名、品牌名、关键词、启停、备注）。
 
-        资产本身可删除（见 :meth:`delete_asset`）；停用只是保留在册、便于恢复。
+        域名是资产的主标识：修改会同步更新可注册域与白名单身份。资产本身可删除
+        （见 :meth:`delete_asset`）；停用只是保留在册、便于恢复。
         """
         with self._database.session_scope() as session:
             record = session.get(ProtectedAsset, asset_id)
             if record is None:
                 raise NotFoundError("资产不存在", detail={"asset_id": asset_id})
+            previous_value = record.value
+            if value is not None:
+                normalized = _normalize_asset(value)
+                if normalized != record.value:
+                    clash = session.execute(
+                        select(ProtectedAsset).where(ProtectedAsset.value == normalized)
+                    ).scalar_one_or_none()
+                    if clash is not None:
+                        raise ConflictError("该资产已存在", detail={"value": normalized})
+                    record.value = normalized
+                    record.registrable_domain = normalized
             if label is not None:
                 record.label = label.strip()
             if brand_keywords is not None:
@@ -608,7 +628,15 @@ class AdminService:
             view = _asset_view(record)
 
         self._lists.invalidate()
-        self._audit(ACTION_ASSET_UPDATE, target=view["value"], client_key=client_key, actor=actor)
+        self._audit(
+            ACTION_ASSET_UPDATE,
+            target=view["value"],
+            detail=(
+                {"previous_value": previous_value} if previous_value != view["value"] else None
+            ),
+            client_key=client_key,
+            actor=actor,
+        )
         return view
 
     def disable_asset(
@@ -668,13 +696,41 @@ class AdminService:
         return {"id": asset_id, "value": snapshot["value"], "deleted": True}
 
     def list_entries(self, *, list_type: ListType | None = None) -> list[dict[str, Any]]:
-        """黑白名单与词典集条目。"""
+        """黑白名单与词典集条目。
+
+        白名单视图会**额外列出受保护资产**：它们由名单快照自动视为白名单成员
+        （见 ``ListRepository._load``），但并没有对应的 ``ListEntry`` 行。若不在这里
+        合成展示，用户「刚添加的资产」在白名单表里会看起来凭空消失。
+        这些合成行带 ``source="protected_asset"`` 与 ``editable=False``，
+        编辑/删除仍回到「受保护资产」区，避免两套数据互相覆盖。
+        """
         with self._database.session_scope() as session:
             statement = select(ListEntry).order_by(ListEntry.id)
             if list_type is not None:
                 statement = statement.where(ListEntry.list_type == list_type)
             rows = list(session.execute(statement).scalars())
-            return [_list_view(row) for row in rows]
+            views = [_list_view(row) for row in rows]
+            if list_type in (None, ListType.WHITELIST):
+                assets = list(
+                    session.execute(select(ProtectedAsset).order_by(ProtectedAsset.id)).scalars()
+                )
+                views = [
+                    {
+                        # 负数 id 不会与真实条目冲突，前端据此把它们当作只读行。
+                        "id": -asset.id,
+                        "list_type": ListType.WHITELIST.value,
+                        "kind": AssetKind.DOMAIN.value,
+                        "value": asset.value,
+                        "reason": "受保护资产（自动加入白名单）",
+                        "enabled": bool(asset.enabled),
+                        "expires_at": None,
+                        "source": "protected_asset",
+                        "editable": False,
+                        "asset_id": asset.id,
+                    }
+                    for asset in assets
+                ] + views
+        return views
 
     def add_list_entry(
         self,
@@ -825,10 +881,14 @@ class AdminService:
                     scheduler_note = f"{scheduler_note} 周期任务已按新间隔重建。".strip()
                 elif "schedule.enabled" not in values:
                     scheduler_note = "周期任务未启动，新间隔将在下次启动时生效。"
+        # 审计只记录「改了哪些键」；凭证类值一律遮蔽，避免明文进入审计日志。
+        audited = {
+            key: ("***" if is_secret_setting(key) else value) for key, value in values.items()
+        }
         self._audit(
             ACTION_SETTINGS_UPDATE,
             target=",".join(sorted(values)),
-            detail={"values": dict(values), "scheduler": scheduler_note},
+            detail={"values": audited, "scheduler": scheduler_note},
             client_key=client_key,
             actor=actor,
         )
@@ -924,6 +984,7 @@ class AdminService:
         accessible: bool | None = None,
         sort_by: str = "last_seen_at",
         sort_order: str = "desc",
+        ids: Sequence[int] | None = None,
     ) -> dict[str, Any]:
         """命中记录分页查询（返回 ``items`` 与**过滤后的总数**）。
 
@@ -931,6 +992,7 @@ class AdminService:
             未取得内容的记录，``None`` 不过滤。
         :param sort_by: 排序字段，取值见 :data:`FINDING_SORT_FIELDS`。
         :param sort_order: ``asc`` / ``desc``，非法值按 ``desc`` 处理。
+        :param ids: 只查询这些命中 id（「立即执行任务」展示本轮成果时使用）。
         """
         conditions = _finding_conditions(
             status=status,
@@ -939,6 +1001,7 @@ class AdminService:
             keyword=keyword,
             window_days=window_days,
             accessible=accessible,
+            ids=ids,
         )
         size = _clamp(limit)
         start = max(0, offset)
@@ -1686,6 +1749,9 @@ def _list_view(record: ListEntry) -> dict[str, Any]:
         "reason": record.reason,
         "enabled": bool(record.enabled),
         "expires_at": record.expires_at.isoformat() + "Z" if record.expires_at else None,
+        # 手动维护的条目可编辑；受保护资产合成的白名单行由资产区维护。
+        "source": "manual",
+        "editable": True,
     }
 
 
@@ -1911,9 +1977,13 @@ def _finding_conditions(
     keyword: str = "",
     window_days: int | None = None,
     accessible: bool | None = None,
+    ids: Sequence[int] | None = None,
 ) -> list[Any]:
     """命中列表的过滤条件（列表 / 分页 / 导出共用同一套语义）。"""
     conditions: list[Any] = []
+    if ids is not None:
+        # 空列表是合法输入（本次任务没有命中），语义就是「什么都不返回」。
+        conditions.append(Finding.id.in_(list(ids)))
     if status is not None:
         conditions.append(Finding.status == status)
     if risk_level is not None:

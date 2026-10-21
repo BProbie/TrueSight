@@ -144,7 +144,7 @@ frontend/
 ├── packages/shared/      API 客户端 · 类型契约（与后端视图字段一一对应）·
 │                         中文标签映射 · 字节/时间格式化
 ├── apps/web-client/      公网侧：仿冒态势 / 提交举报 / 拦截提示页
-└── apps/admin-console/   本地管理后台：七模块
+└── apps/admin-console/   本地管理后台：八页（首页 / 服务 / 模型 / 名单 / 设置 / 日志 / 存储 / 更新）
 ```
 
 约定：

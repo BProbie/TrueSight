@@ -172,10 +172,10 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 | --- | --- | --- |
 | GET | `/api/v1/admin/assets` | 受保护资产清单 |
 | POST | `/api/v1/admin/assets` | 新增资产（自动成为白名单成员，立即生效） |
-| PUT | `/api/v1/admin/assets/{id}` | 改品牌名/关键词/启停/备注 |
+| PUT | `/api/v1/admin/assets/{id}` | 改域名/品牌名/关键词/启停/备注；改域名会做唯一性校验并同步白名单身份 |
 | POST | `/api/v1/admin/assets/{id}/disable` | 停用资产（保留在册，随时可恢复） |
 | DELETE | `/api/v1/admin/assets/{id}?confirm=true` | 删除资产。**必须显式 `confirm=true`**，否则返回 400；删除会同时移除白名单身份，审计保留删除前快照 |
-| GET | `/api/v1/admin/lists` | 名单条目，可按 `list_type` 过滤（`whitelist/blacklist/dictionary`） |
+| GET | `/api/v1/admin/lists` | 名单条目，可按 `list_type` 过滤（`whitelist/blacklist/dictionary`）；白名单视图额外包含 `source=protected_asset` 的只读合成行（受保护资产自动成为白名单成员） |
 | POST | `/api/v1/admin/lists` | 新增条目 |
 | PUT | `/api/v1/admin/lists/{id}` | 改值/启停/理由/过期时间（改值会做同类别唯一性校验） |
 | DELETE | `/api/v1/admin/lists/{id}` | 删除条目 |
@@ -188,7 +188,7 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 | PUT | `/api/v1/admin/settings` | `{values: {key: value}}`，**先全量校验再落库**，任一项非法则整批拒绝 |
 | POST | `/api/v1/admin/settings/reset?confirm=true` | 恢复全部可调设置到部署基线（启动时的 `.env` / 代码默认值）。必须显式 `confirm=true`；只清除参数覆盖，**不删除**资产、名单、模型供应商与日志；写 `settings.reset` 审计 |
 
-可改的键是白名单（共 32 项，按 `scope` 分组）：
+可改的键是白名单（共 34 项，按 `scope` 分组）：
 
 * `basic`：`protection_level`、`goto.decision_timeout_ms`、`goto.max_redirect_hops`、
   `goto.ticket_ttl_seconds`、`goto.human_verify_from_level`；
@@ -199,6 +199,8 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 * `abuse`：`rate_per_minute`、`burst`、`suspicious_delay_ms_min/max`；
 * `report`：`report.human_verify_ttl_seconds`（举报人机验证票据有效期，30–3600 秒）。
   与 `goto.ticket_ttl_seconds` 相互独立；每次签发时读取当前值，保存后立即生效。
+  另含 `report.standing_ticket_enabled` 与 `report.standing_ticket`（常驻验证票据，
+  默认关闭；启用后可用固定票据跳过举报人机验证，仅建议受控渠道使用）。
 * `ai`：`ai.detection_enabled`（是否启用可疑灰区 AI 复核）、
   `ai.judgement_timeout_seconds`（1–60 秒）、`ai.max_text_chars`（500–8000 字符）。
   关闭后检测立即回到纯规则路径，不产生任何模型调用。
@@ -216,7 +218,7 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 | --- | --- | --- |
 | GET | `/api/v1/admin/logs/{kind}` | `kind` ∈ `tasks / audit / abuse / submissions`；支持 `limit/offset` 分页与 `status/action/channel/keyword/days` 过滤；`total` 为过滤后总数 |
 | GET | `/api/v1/admin/logs/{kind}/export` | 导出日志：`format=csv｜json`（默认 csv）、`limit` ≤ 10000（默认 1000），并支持与查询相同的 `status/action/channel/keyword/days` 过滤。响应为附件下载 |
-| GET | `/api/v1/admin/findings` | 命中列表：`limit/offset/status/risk_level/source/accessible/keyword/days/sort_by/sort_order`；`accessible` ∈ `true｜false`（`null` 表示未尝试抓取），`sort_by` ∈ `last_seen_at / first_seen_at / score / risk_level / domain`，`sort_order` ∈ `asc｜desc`；**不含报告正文**，`total` 为过滤后总数 |
+| GET | `/api/v1/admin/findings` | 命中列表：`limit/offset/status/risk_level/source/accessible/keyword/days/sort_by/sort_order/ids`；`accessible` ∈ `true｜false`（`null` 表示未尝试抓取），`sort_by` ∈ `last_seen_at / first_seen_at / score / risk_level / domain`，`sort_order` ∈ `asc｜desc`；`ids` 为逗号分隔的命中 id（展示单次任务成果）；**不含报告正文**，`total` 为过滤后总数 |
 | GET | `/api/v1/admin/findings/export` | 导出命中记录：`format=csv｜json`、`limit` ≤ 10000，支持相同的筛选与排序参数 |
 | DELETE | `/api/v1/admin/findings?confirm=true` | 清空全部命中记录、证据索引与证据文件（不可恢复，必须显式确认；投稿与举报留痕保留但解除关联） |
 | GET | `/api/v1/admin/findings/{id}` | 详情：`report_markdown`、评分因子、证据索引行 |
@@ -249,7 +251,7 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/v1/admin/updates` | 版本、发布阶段（MVP）、运行模式、数据库与证据存储占用、自检结论、升级说明 |
+| GET | `/api/v1/admin/updates` | 版本、发布阶段（当前 `stable`，界面显示「正式版」）、运行模式、数据库与证据存储占用、自检结论、升级说明 |
 
 ---
 

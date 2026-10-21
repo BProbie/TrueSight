@@ -8,12 +8,14 @@
  * 为什么改成侧栏：八页平铺在顶部时，页面一长就找不到当前位置；
  * 侧栏把「我在哪 / 还能去哪」固定在视野内，主区只承载当前页的内容。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue';
 
 import {
   api,
   applyTheme,
   preferredTheme,
+  randomBurstParticles,
+  type BurstParticle,
   type HomeOverview,
   type ThemeMode,
 } from '@truesight/shared';
@@ -73,9 +75,119 @@ const modeBadge = computed(() => (overview.value?.mode === 'public' ? 'warn' : '
 
 const theme = ref<ThemeMode>(preferredTheme());
 
+const randomJumping = ref(false);
+const particles = ref<BurstParticle[]>([]);
+let jumpTimer: number | undefined;
+let particleTimer: number | undefined;
+
 function setTheme(next: ThemeMode) {
-  applyTheme(next);
+  // 每次点击「随机」都换一组配色；切到固定主题则清除随机变量。
+  applyTheme(next, { regenerate: next === 'random' });
   theme.value = next;
+  if (next === 'random') celebrateRandom();
+}
+
+/** 点击随机的反馈：轻轻小跳一下，同时散出少量彩色粒子。 */
+async function celebrateRandom() {
+  // 先复位再触发，连续点击也能重新播放跳跃动画。
+  randomJumping.value = false;
+  await nextTick();
+  randomJumping.value = true;
+  globalThis.clearTimeout(jumpTimer);
+  jumpTimer = globalThis.setTimeout(() => {
+    randomJumping.value = false;
+  }, 460);
+  particles.value = randomBurstParticles(9);
+  globalThis.clearTimeout(particleTimer);
+  particleTimer = globalThis.setTimeout(() => {
+    particles.value = [];
+  }, 820);
+}
+
+// -- 侧栏空白区的装饰气泡（随机位置/大小/速度，碰撞会轻轻破裂） ----------
+
+interface SidebarBubble {
+  id: number;
+  style: Record<string, string>;
+  popping: boolean;
+}
+
+const bubbles = ref<SidebarBubble[]>([]);
+const bubbleLayer = ref<HTMLElement | null>(null);
+let bubbleSequence = 0;
+let bubbleTimer: number | undefined;
+
+/** 气泡尺寸约为上一版的一半：只在留白里当背景点缀。 */
+function randomBubbleStyle(): Record<string, string> {
+  const size = 5 + Math.random() * 12;
+  return {
+    left: `${(4 + Math.random() * 92).toFixed(1)}%`,
+    width: `${size.toFixed(1)}px`,
+    height: `${size.toFixed(1)}px`,
+    animationDuration: `${(9 + Math.random() * 11).toFixed(1)}s`,
+    animationDelay: `${(-Math.random() * 18).toFixed(1)}s`,
+    '--bubble-drift': `${((Math.random() * 2 - 1) * 14).toFixed(1)}px`,
+    '--bubble-opacity': `${(0.14 + Math.random() * 0.14).toFixed(2)}`,
+  };
+}
+
+function buildBubbles() {
+  const count = 9 + Math.floor(Math.random() * 4); // 9–12 个，避免喧宾夺主
+  bubbles.value = Array.from({ length: count }, () => ({
+    id: ++bubbleSequence,
+    style: randomBubbleStyle(),
+    popping: false,
+  }));
+}
+
+/** 两个气泡碰到一起：轻轻破裂，再从底部换一处重新升起。 */
+function popBubble(bubble: SidebarBubble) {
+  if (bubble.popping) return;
+  bubble.popping = true;
+  globalThis.setTimeout(() => {
+    bubble.popping = false;
+    bubble.style = randomBubbleStyle();
+    bubble.id = ++bubbleSequence; // key 变化会重建元素，上升动画从头开始
+  }, 360);
+}
+
+/**
+ * 碰撞检测：直接读动画元素的实时位置（每 140ms 一次，十来个元素开销可忽略）。
+ * 半径和打九折，只有真正叠在一起才破裂，边缘擦过不误判。
+ */
+function detectBubbleCollisions() {
+  const layer = bubbleLayer.value;
+  if (!layer || layer.clientWidth === 0) return;
+  const layerRect = layer.getBoundingClientRect();
+  const nodes: HTMLElement[] = [];
+  const rects: DOMRect[] = [];
+  // 只比较已经进入留白区的气泡：还在底部外面（不可见）的不算碰撞。
+  for (const node of layer.querySelectorAll<HTMLElement>('.sidebar-bubble:not(.popping)')) {
+    const rect = node.getBoundingClientRect();
+    const centerY = rect.top + rect.height / 2;
+    if (centerY < layerRect.top || centerY > layerRect.bottom) continue;
+    nodes.push(node);
+    rects.push(rect);
+  }
+  if (nodes.length < 2) return;
+  const hits = new Set<number>();
+  for (let i = 0; i < nodes.length; i += 1) {
+    for (let j = i + 1; j < nodes.length; j += 1) {
+      const first = rects[i];
+      const second = rects[j];
+      const dx = first.left + first.width / 2 - (second.left + second.width / 2);
+      const dy = first.top + first.height / 2 - (second.top + second.height / 2);
+      const reach = ((first.width + second.width) / 2) * 0.9;
+      if (Math.hypot(dx, dy) < reach) {
+        hits.add(Number(nodes[i].dataset.bubbleId));
+        hits.add(Number(nodes[j].dataset.bubbleId));
+      }
+    }
+  }
+  if (hits.size === 0) return;
+  for (const bubble of bubbles.value) {
+    if (hits.has(bubble.id)) popBubble(bubble);
+  }
 }
 
 // -- 侧栏宽度（可拖拽 / 可键盘调整 / 本地记忆） ---------------------------
@@ -141,7 +253,20 @@ function nudgeSidebarWidth(delta: number) {
   persistSidebarWidth();
 }
 
-onMounted(loadOverview);
+onMounted(() => {
+  loadOverview();
+  buildBubbles();
+  // 减弱动效偏好下不跑到碰撞检测：气泡本身已被 CSS 隐藏。
+  if (!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+    bubbleTimer = globalThis.setInterval(detectBubbleCollisions, 140);
+  }
+});
+
+onUnmounted(() => {
+  globalThis.clearInterval(bubbleTimer);
+  globalThis.clearTimeout(jumpTimer);
+  globalThis.clearTimeout(particleTimer);
+});
 
 /** 切换页面时刷新顶部状态，避免长期停在一个陈旧数字上。 */
 function switchTo(key: PageKey) {
@@ -191,19 +316,52 @@ function goHome() {
         </button>
       </nav>
 
+      <!-- 菜单与页脚之间的留白：淡雅气泡缓慢上浮，碰到一起会轻轻破裂。 -->
+      <div ref="bubbleLayer" class="sidebar-bubbles" aria-hidden="true">
+        <span
+          v-for="bubble in bubbles"
+          :key="bubble.id"
+          class="sidebar-bubble"
+          :class="{ popping: bubble.popping }"
+          :data-bubble-id="bubble.id"
+          :style="bubble.style"
+        >
+          <i class="sidebar-bubble-core" />
+        </span>
+      </div>
+
       <div class="sidebar-foot">
         <div class="theme-line">
           <span>主题</span>
-          <div class="theme-switch" role="group" aria-label="主题选择">
+          <div class="theme-group">
+            <div class="theme-switch" role="group" aria-label="固定主题">
+              <button
+                type="button"
+                :class="{ active: theme === 'light' }"
+                @click="setTheme('light')"
+              >
+                浅色
+              </button>
+              <button type="button" :class="{ active: theme === 'dark' }" @click="setTheme('dark')">
+                深色
+              </button>
+            </div>
             <button
               type="button"
-              :class="{ active: theme === 'light' }"
-              @click="setTheme('light')"
+              class="theme-random"
+              :class="{ active: theme === 'random', jumping: randomJumping }"
+              title="每次点击都会生成一组新的和谐配色"
+              @click="setTheme('random')"
             >
-              浅色
-            </button>
-            <button type="button" :class="{ active: theme === 'dark' }" @click="setTheme('dark')">
-              深色
+              随机
+              <span class="theme-particles" aria-hidden="true">
+                <span
+                  v-for="particle in particles"
+                  :key="particle.id"
+                  class="theme-particle"
+                  :style="particle.style"
+                />
+              </span>
             </button>
           </div>
         </div>

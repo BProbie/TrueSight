@@ -6,7 +6,7 @@
  * **不提供**一键清空 —— 前者会让服务起不来，后者必须与数据库索引同步删除
  * （由「日志 → 清空命中」负责）。因此这里不展示「清理全部」这种按钮。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import {
   ApiError,
@@ -23,6 +23,29 @@ const loading = ref(false);
 const busy = ref('');
 const error = ref('');
 const notice = ref('');
+
+//: 成功提示自动消失，避免「已打开目录」之类的一次性消息长期占位。
+const NOTICE_TTL_MS = 4000;
+let noticeTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
+
+watch(notice, (value) => {
+  if (noticeTimer !== null) {
+    globalThis.clearTimeout(noticeTimer);
+    noticeTimer = null;
+  }
+  if (!value) return;
+  noticeTimer = globalThis.setTimeout(() => {
+    notice.value = '';
+    noticeTimer = null;
+  }, NOTICE_TTL_MS);
+});
+
+onBeforeUnmount(() => {
+  if (noticeTimer !== null) {
+    globalThis.clearTimeout(noticeTimer);
+    noticeTimer = null;
+  }
+});
 
 const diskPercent = computed(() => {
   if (!stats.value) return 0;

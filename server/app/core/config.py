@@ -83,6 +83,14 @@ class ReportSettings(BaseModel):
     #: 与 ``goto.ticket_ttl_seconds`` 分开：中转续行票据面向跳转场景，
     #: 举报验证票据面向提交表单，二者生命周期不应被绑死。
     human_verify_ttl_seconds: int = Field(default=300, ge=30, le=3600)
+    #: 是否启用「常驻验证票据」：默认关闭。
+    #:
+    #: 这是一个**人工设置、长期有效**的固定票据，用于受控渠道（批量导入、内部联调、
+    #: 自有页面嵌入）跳过短时效人机验证。开启后知道该票据的人都能跳过验证，
+    #: 因此默认关闭，并在界面上明确提示风险。
+    standing_ticket_enabled: bool = False
+    #: 常驻票据的取值；留空时不生效。只允许可见 ASCII 字符，避免不可见字符造成误判。
+    standing_ticket: str = Field(default="", max_length=128)
 
 
 class AbuseSettings(BaseModel):

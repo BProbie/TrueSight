@@ -6,9 +6,24 @@
  */
 import { computed, onMounted, ref, watch } from 'vue';
 
-import { ApiError, api, formatTime, type ServiceState, type TaskOutcomeView } from '@truesight/shared';
+import {
+  ApiError,
+  api,
+  FINDING_STATUS_LABELS,
+  formatTime,
+  intentLabel,
+  RISK_LABELS,
+  riskClass,
+  riskLabel,
+  statusLabel,
+  type FindingView,
+  type Paged,
+  type ServiceState,
+  type TaskOutcomeView,
+} from '@truesight/shared';
 
 import LoadingBlock from '../components/LoadingBlock.vue';
+import PaginationBar from '../components/PaginationBar.vue';
 import { navigate } from '../nav';
 
 const state = ref<ServiceState | null>(null);
@@ -18,6 +33,162 @@ const notice = ref('');
 const loading = ref(false);
 const busy = ref(false);
 const lastTask = ref<TaskOutcomeView | null>(null);
+
+// -- 「立即执行任务」的本轮成果 --------------------------------------------
+
+const TASK_RESULT_PAGE_SIZE = 10;
+
+const TASK_STATUS_LABELS: Record<string, string> = {
+  pending: '待执行',
+  running: '运行中',
+  succeeded: '成功',
+  failed: '失败',
+  cancelled: '已取消',
+  skipped: '已跳过',
+};
+
+/** 任务步骤 → 中文（执行/跳过步骤是排查信息，不该只给英文键）。 */
+const STEP_LABELS: Record<string, string> = {
+  list_snapshot: '读取名单',
+  generate: '生成候选',
+  assess: '站点评估',
+  record: '落库命中',
+  feed: '读取情报源',
+  watch: '新域监控',
+  load_findings: '读取命中',
+  collect: '取证采集',
+  dispose: '自动处置',
+  abuse: '举报留痕',
+  evidence: '证据采集',
+  report: '报告生成',
+};
+
+const PURPOSE_LABELS: Record<string, string> = {
+  VISION: '图像识别',
+  SOURCE: '源码分析',
+  TEXT: '文本研判',
+  REPORT: '报告生成',
+  GENERAL: '兜底分工',
+};
+
+const TASK_RESULT_SORT_OPTIONS = [
+  { value: 'score', label: '分数' },
+  { value: 'risk_level', label: '风险等级' },
+  { value: 'last_seen_at', label: '最近发现' },
+  { value: 'domain', label: '域名' },
+];
+
+const taskResults = ref<FindingView[]>([]);
+const taskResultTotal = ref(0);
+const taskResultPage = ref(1);
+const taskResultsLoading = ref(false);
+const taskResultStatus = ref('');
+const taskResultRisk = ref('');
+const taskResultSortBy = ref('score');
+const taskResultSortOrder = ref<'asc' | 'desc'>('desc');
+const taskResultKeyword = ref('');
+
+function taskStatusLabel(value: string): string {
+  return TASK_STATUS_LABELS[value] ?? value;
+}
+
+function purposeLabel(value: string): string {
+  return PURPOSE_LABELS[value] ?? value;
+}
+
+function stepLabel(value: string): string {
+  return STEP_LABELS[value] ?? value;
+}
+
+function contentLabel(value: boolean | null): string {
+  if (value === true) return '已取得内容';
+  if (value === false) return '未取得内容';
+  return '未抓取';
+}
+
+function contentClass(value: boolean | null): string {
+  if (value === true) return 'ok';
+  if (value === false) return 'warn';
+  return '';
+}
+
+/** 后端在任务结果里返回本轮落库的命中 id（没有产出时为空）。 */
+function taskFindingIds(): number[] {
+  const raw = lastTask.value?.details?.['finding_ids'];
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((item): item is number => typeof item === 'number');
+}
+
+const taskFindingCount = computed(() => taskFindingIds().length);
+
+function taskResultParams(extra: Record<string, string | number | undefined> = {}) {
+  return {
+    ids: taskFindingIds().join(','),
+    limit: TASK_RESULT_PAGE_SIZE,
+    offset: (taskResultPage.value - 1) * TASK_RESULT_PAGE_SIZE,
+    status: taskResultStatus.value || undefined,
+    risk_level: taskResultRisk.value || undefined,
+    keyword: taskResultKeyword.value || undefined,
+    sort_by: taskResultSortBy.value,
+    sort_order: taskResultSortOrder.value,
+    ...extra,
+  };
+}
+
+async function loadTaskResults() {
+  if (taskFindingCount.value === 0) {
+    taskResults.value = [];
+    taskResultTotal.value = 0;
+    return;
+  }
+  taskResultsLoading.value = true;
+  try {
+    const page = await api.get<Paged<FindingView>>('/admin/findings', taskResultParams());
+    taskResults.value = page.items;
+    taskResultTotal.value = page.total;
+    if (page.items.length === 0 && taskResultPage.value > 1) {
+      taskResultPage.value = Math.max(1, Math.ceil(page.total / TASK_RESULT_PAGE_SIZE));
+      await loadTaskResults();
+    }
+  } catch (caught) {
+    error.value = caught instanceof ApiError ? caught.message : '加载任务成果失败';
+  } finally {
+    taskResultsLoading.value = false;
+  }
+}
+
+function applyTaskResultFilters() {
+  taskResultPage.value = 1;
+  void loadTaskResults();
+}
+
+function resetTaskResultFilters() {
+  taskResultStatus.value = '';
+  taskResultRisk.value = '';
+  taskResultKeyword.value = '';
+  taskResultSortBy.value = 'score';
+  taskResultSortOrder.value = 'desc';
+  applyTaskResultFilters();
+}
+
+function gotoTaskResultPage(page: number) {
+  taskResultPage.value = page;
+  void loadTaskResults();
+}
+
+/** 清除本轮成果，回到最简的执行框（不影响任务记录本身）。 */
+function clearTaskResults() {
+  lastTask.value = null;
+  taskResults.value = [];
+  taskResultTotal.value = 0;
+  taskResultPage.value = 1;
+  taskResultStatus.value = '';
+  taskResultRisk.value = '';
+  taskResultKeyword.value = '';
+  taskResultSortBy.value = 'score';
+  taskResultSortOrder.value = 'desc';
+  error.value = '';
+}
 
 const featureLabels: Record<string, string> = {
   goto_enabled: '中转判定（goto）',
@@ -111,11 +282,16 @@ async function runTask() {
   busy.value = true;
   notice.value = '';
   lastTask.value = null;
+  taskResults.value = [];
+  taskResultTotal.value = 0;
+  taskResultPage.value = 1;
   try {
     lastTask.value = await api.post<TaskOutcomeView>('/admin/tasks/run', {
       kind: selectedTask.value,
     });
-    notice.value = `任务已执行：${lastTask.value.status}`;
+    notice.value = `任务已执行：${taskStatusLabel(lastTask.value.status)}`;
+    // 本轮成果按任务返回的 finding_ids 拉取；没有产出时保持空列表。
+    await loadTaskResults();
   } catch (caught) {
     error.value = caught instanceof ApiError ? caught.message : '任务执行失败';
   } finally {
@@ -185,7 +361,7 @@ onMounted(load);
           {{ state.services.llm.report_ready ? '可用' : '尚未覆盖（回落规则模板）' }}。
         </p>
         <p v-if="state.services.llm.missing_purposes.length" class="notice">
-          缺少分工：{{ state.services.llm.missing_purposes.join('、') }}。
+          缺少分工：{{ state.services.llm.missing_purposes.map(purposeLabel).join('、') }}。
           <button class="ghost" type="button" @click="navigate('models')">去补充分工</button>
         </p>
       </template>
@@ -268,9 +444,12 @@ onMounted(load);
         </thead>
         <tbody>
           <tr v-for="item in state.capabilities" :key="item.capability">
-            <td>{{ item.capability }}</td>
             <td>
-              <span class="badge" :class="healthClass(item.state)">{{ item.state }}</span>
+              {{ item.label }}
+              <div class="muted"><code>{{ item.capability }}</code></div>
+            </td>
+            <td>
+              <span class="badge" :class="healthClass(item.state)">{{ item.state_label }}</span>
             </td>
             <td class="muted">{{ item.reason || '—' }}</td>
             <td>{{ item.failures }}</td>
@@ -307,38 +486,154 @@ onMounted(load);
         任务自带超时与逐项降级：某个站点打不开只会让该条被跳过，不会让任务失败。
       </p>
 
-      <table v-if="lastTask">
-        <tbody>
-          <tr>
-            <th>状态</th>
-            <td>{{ lastTask.status }}</td>
-          </tr>
-          <tr>
-            <th>处理目标</th>
-            <td>{{ lastTask.scanned }}</td>
-          </tr>
-          <tr>
-            <th>落库命中</th>
-            <td>{{ lastTask.findings }}</td>
-          </tr>
-          <tr>
-            <th>已处置</th>
-            <td>{{ lastTask.dispositioned }}</td>
-          </tr>
-          <tr>
-            <th>已执行步骤</th>
-            <td>{{ lastTask.executed.join('、') || '—' }}</td>
-          </tr>
-          <tr>
-            <th>跳过步骤</th>
-            <td class="warn">{{ lastTask.skipped.join('、') || '—' }}</td>
-          </tr>
-          <tr v-if="lastTask.notes.length">
-            <th>说明</th>
-            <td class="muted">{{ lastTask.notes.join('；') }}</td>
-          </tr>
-        </tbody>
-      </table>
+      <div v-if="lastTask" class="task-result">
+        <div class="page-head" style="margin-top: 18px">
+          <div>
+            <h4>本次执行结果</h4>
+            <p class="subtle">
+              状态：{{ taskStatusLabel(lastTask.status) }}
+              <span class="muted">（{{ lastTask.status }}）</span>
+              · 处理目标 {{ lastTask.scanned }} · 落库命中 {{ lastTask.findings }} ·
+              已处置 {{ lastTask.dispositioned }}
+            </p>
+          </div>
+          <div class="toolbar">
+            <button class="ghost small" type="button" @click="clearTaskResults">清除结果</button>
+          </div>
+        </div>
+
+        <table>
+          <tbody>
+            <tr>
+              <th>已执行步骤</th>
+              <td>{{ lastTask.executed.map(stepLabel).join('、') || '—' }}</td>
+            </tr>
+            <tr>
+              <th>跳过步骤</th>
+              <td class="warn">{{ lastTask.skipped.map(stepLabel).join('、') || '—' }}</td>
+            </tr>
+            <tr v-if="lastTask.notes.length">
+              <th>说明</th>
+              <td class="muted">{{ lastTask.notes.join('；') }}</td>
+            </tr>
+          </tbody>
+        </table>
+
+        <template v-if="taskFindingCount > 0">
+          <h4 class="detail-subtitle">本轮命中（筛选后 {{ taskResultTotal }} 条）</h4>
+          <div class="filter-bar">
+            <label>
+              <span>处置状态</span>
+              <select v-model="taskResultStatus" @change="applyTaskResultFilters">
+                <option value="">全部状态</option>
+                <option v-for="(label, value) in FINDING_STATUS_LABELS" :key="value" :value="value">
+                  {{ label }}
+                </option>
+              </select>
+            </label>
+            <label>
+              <span>风险等级</span>
+              <select v-model="taskResultRisk" @change="applyTaskResultFilters">
+                <option value="">全部等级</option>
+                <option v-for="(label, value) in RISK_LABELS" :key="value" :value="value">
+                  {{ label }}
+                </option>
+              </select>
+            </label>
+            <label>
+              <span>排序</span>
+              <select v-model="taskResultSortBy" @change="applyTaskResultFilters">
+                <option
+                  v-for="option in TASK_RESULT_SORT_OPTIONS"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ option.label }}
+                </option>
+              </select>
+            </label>
+            <label>
+              <span>顺序</span>
+              <select v-model="taskResultSortOrder" @change="applyTaskResultFilters">
+                <option value="desc">降序</option>
+                <option value="asc">升序</option>
+              </select>
+            </label>
+            <label>
+              <span>关键词</span>
+              <input
+                v-model="taskResultKeyword"
+                type="search"
+                placeholder="域名 / URL / 资产"
+                @keyup.enter="applyTaskResultFilters"
+              />
+            </label>
+            <div class="filter-actions">
+              <button class="primary small" type="button" @click="applyTaskResultFilters">
+                查询
+              </button>
+              <button class="ghost small" type="button" @click="resetTaskResultFilters">
+                重置
+              </button>
+            </div>
+          </div>
+
+          <table>
+            <thead>
+              <tr>
+                <th>域名</th>
+                <th>风险</th>
+                <th>意图</th>
+                <th>分数</th>
+                <th>页面内容</th>
+                <th>状态</th>
+                <th>最近发现</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="finding in taskResults" :key="finding.id">
+                <td>
+                  {{ finding.domain }}
+                  <div class="muted">{{ finding.url || '—' }}</div>
+                </td>
+                <td>
+                  <span class="badge" :class="riskClass(finding.risk_level)">
+                    {{ riskLabel(finding.risk_level) }}
+                  </span>
+                </td>
+                <td>{{ intentLabel(finding.intent) }}</td>
+                <td>{{ finding.score }}</td>
+                <td>
+                  <span class="badge" :class="contentClass(finding.content_accessible)">
+                    {{ contentLabel(finding.content_accessible) }}
+                  </span>
+                </td>
+                <td>{{ statusLabel(finding.status) }}</td>
+                <td class="muted">{{ formatTime(finding.last_seen_at) }}</td>
+              </tr>
+              <tr v-if="taskResults.length === 0">
+                <td colspan="7">
+                  <LoadingBlock
+                    v-if="taskResultsLoading"
+                    compact
+                    text="正在加载本轮命中…"
+                  />
+                  <span v-else class="muted">没有符合当前筛选条件的命中。</span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+
+          <PaginationBar
+            :page="taskResultPage"
+            :total="taskResultTotal"
+            :size="TASK_RESULT_PAGE_SIZE"
+            :disabled="taskResultsLoading"
+            @change="gotoTaskResultPage"
+          />
+        </template>
+        <p v-else class="muted">本次任务没有产生可展示的命中记录。</p>
+      </div>
     </section>
 
     <section v-if="state.warnings.length" class="panel">

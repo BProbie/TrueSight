@@ -171,7 +171,8 @@ function readLogsState(): Partial<StoredLogsState> {
       findingStatus: text('findingStatus', Object.keys(FINDING_STATUS_LABELS)) ?? '',
       findingRisk: text('findingRisk', Object.keys(RISK_LABELS)) ?? '',
       findingSource: text('findingSource', Object.keys(SOURCE_LABELS)) ?? '',
-      findingAccessible: text('findingAccessible', ACCESSIBLE_OPTIONS.map((item) => item.value)) ?? '',
+      findingAccessible:
+        text('findingAccessible', ACCESSIBLE_OPTIONS.map((item) => item.value)) ?? 'true',
       findingKeyword: text('findingKeyword') ?? '',
       findingDays: text('findingDays', DAY_OPTIONS.map((item) => item.value)) ?? '',
       findingSortBy: text('findingSortBy', SORT_OPTIONS.map((item) => item.value)) ?? 'last_seen_at',
@@ -203,7 +204,9 @@ const findingLoading = ref(false);
 const findingStatus = ref(restored.findingStatus ?? '');
 const findingRisk = ref(restored.findingRisk ?? '');
 const findingSource = ref(restored.findingSource ?? '');
-const findingAccessible = ref(restored.findingAccessible ?? '');
+// 「页面内容」默认「已取得内容」，并与其他筛选一样记忆；首次进入没有历史值时
+// 落到默认档，用户仍可手动切到「未取得」或「不限」。
+const findingAccessible = ref(restored.findingAccessible ?? 'true');
 const findingKeyword = ref(restored.findingKeyword ?? '');
 const findingDays = ref(restored.findingDays ?? '');
 const findingSortBy = ref(restored.findingSortBy ?? 'last_seen_at');
@@ -413,7 +416,7 @@ function resetFindingFilters() {
   findingStatus.value = '';
   findingRisk.value = '';
   findingSource.value = '';
-  findingAccessible.value = '';
+  findingAccessible.value = 'true';
   findingKeyword.value = '';
   findingDays.value = '';
   findingSortBy.value = 'last_seen_at';

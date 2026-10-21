@@ -1216,8 +1216,8 @@ def test_updates_page_reports_environment(database: Database) -> None:
 
     payload = admin.updates()
 
-    assert payload["version"]
-    assert payload["stage"] == "MVP"
+    assert payload["version"] == "1.0.0"
+    assert payload["stage"] == "stable"
     assert payload["mode"] == "local"
     assert payload["database"]["rows"]["findings"] == 1
     assert payload["database"]["url_scheme"] == "sqlite+pysqlite"

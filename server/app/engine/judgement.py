@@ -280,9 +280,11 @@ class LlmJudge:
             text=text,
             max_text_chars=self._max_text_chars,
         )
-        # 与报告生成同一套降级思路：优先 TEXT 专用模型，缺分工时回落到 GENERAL。
+        # 分工回落：TEXT（专用）→ GENERAL（通用）→ REPORT（报告模型也能做文本判断）。
+        # 只配了 REPORT 是最常见的部署形态；如果因为没填 TEXT 就让 AI 研判整体不可用，
+        # 用户看到的就是「能力健康里 llm_judgement 总是失败」。
         last_error: CapabilityUnavailableError | None = None
-        for purpose in (LlmPurpose.TEXT, LlmPurpose.GENERAL):
+        for purpose in (LlmPurpose.TEXT, LlmPurpose.GENERAL, LlmPurpose.REPORT):
             try:
                 response = await asyncio.wait_for(
                     self._registry.chat(
@@ -305,6 +307,16 @@ class LlmJudge:
             except CapabilityUnavailableError as exc:
                 last_error = exc
                 continue
+
+            if purpose is LlmPurpose.REPORT:
+                log_event(
+                    logger,
+                    logging.INFO,
+                    "AI 研判回落到报告分工模型",
+                    domain=domain,
+                    provider=response.provider,
+                    model=response.model,
+                )
 
             payload = parse_payload(response.text)
             result = JudgementResult(

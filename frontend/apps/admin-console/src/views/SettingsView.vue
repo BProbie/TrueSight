@@ -193,6 +193,15 @@ onMounted(load);
                 <option :value="true">开启</option>
                 <option :value="false">关闭</option>
               </select>
+              <template v-else-if="item.kind === 'str'">
+                <input
+                  v-model="drafts[item.key]"
+                  type="text"
+                  :maxlength="item.maximum ?? undefined"
+                  placeholder="请输入文本"
+                />
+                <span v-if="item.unit" class="muted">{{ item.unit }}</span>
+              </template>
               <template v-else>
                 <input
                   v-model.number="drafts[item.key]"

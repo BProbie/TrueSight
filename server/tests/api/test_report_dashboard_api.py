@@ -88,6 +88,69 @@ def test_report_rejects_ssrf_target(seeded_client: TestClient) -> None:
     assert response.json()["error"]["code"] == "blocked_ssrf"
 
 
+def test_report_requires_human_token_at_high_protection(
+    build_client: Callable[..., TestClient], settings: Settings
+) -> None:
+    strict = settings.model_copy(update={"protection_level": 3})
+    with build_client(settings_override=strict, seed=True) as client:
+        response = client.get("/api/v1/report?format=json&target=https://strict.test/login")
+
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "human_verify_required"
+
+
+def test_standing_ticket_bypasses_report_human_verification(
+    build_client: Callable[..., TestClient], settings: Settings
+) -> None:
+    """常驻票据必须启用且完全一致才生效；错误票据仍被拒绝。"""
+    strict = settings.model_copy(
+        update={
+            "protection_level": 3,
+            "report": settings.report.model_copy(
+                update={
+                    "standing_ticket_enabled": True,
+                    "standing_ticket": "unit-standing-ticket",
+                }
+            ),
+        }
+    )
+    with build_client(settings_override=strict, seed=True) as client:
+        accepted = client.get(
+            "/api/v1/report?format=json"
+            "&target=https://standing.test/login&human=unit-standing-ticket"
+        )
+        rejected = client.get(
+            "/api/v1/report?format=json&target=https://wrong.test/login&human=wrong-ticket"
+        )
+
+    assert accepted.status_code == 200
+    assert accepted.json()["status"] == "pending_review"
+    assert rejected.status_code == 403
+
+
+def test_standing_ticket_is_ignored_when_disabled(
+    build_client: Callable[..., TestClient], settings: Settings
+) -> None:
+    strict = settings.model_copy(
+        update={
+            "protection_level": 3,
+            "report": settings.report.model_copy(
+                update={
+                    "standing_ticket_enabled": False,
+                    "standing_ticket": "unit-standing-ticket",
+                }
+            ),
+        }
+    )
+    with build_client(settings_override=strict, seed=True) as client:
+        response = client.get(
+            "/api/v1/report?format=json"
+            "&target=https://disabled.test/login&human=unit-standing-ticket"
+        )
+
+    assert response.status_code == 403
+
+
 def test_report_disabled_returns_feature_disabled(
     build_client: Callable[..., TestClient], settings: Settings
 ) -> None:
@@ -222,4 +285,4 @@ def test_healthz_reports_mode_and_level(seeded_client: TestClient) -> None:
     assert payload["status"] == "ok"
     assert payload["mode"] == "local"
     assert payload["protection_level"] == 2
-    assert payload["version"] == "1.0.0-MVP"
+    assert payload["version"] == "1.0.0"

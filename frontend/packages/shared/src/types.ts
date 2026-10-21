@@ -119,7 +119,11 @@ export interface HomeOverview {
 
 export interface CapabilityState {
   capability: string;
+  /** 中文主文案（界面优先展示）；`capability` 保留英文稳定标识。 */
+  label: string;
   state: string;
+  /** 状态的中文名（可用 / 降级运行 / 不可用）。 */
+  state_label: string;
   reason: string;
   failures: number;
   manual: boolean;
@@ -228,6 +232,10 @@ export interface AssetView {
 }
 
 export interface ListEntryView {
+  /** `manual` = 手动条目；`protected_asset` = 由受保护资产自动合成的白名单行。 */
+  source?: 'manual' | 'protected_asset';
+  editable?: boolean;
+  asset_id?: number;
   id: number;
   list_type: string;
   kind: string;
@@ -342,7 +350,7 @@ export interface TaskOutcomeView {
 
 export interface UpdatesView {
   version: string;
-  /** 发布阶段：当前为 MVP，正式版本从 1.0.0 起。 */
+  /** 发布阶段：当前为 stable（界面显示「正式版」）。 */
   stage: string;
   mode: string;
   protection_level: number;

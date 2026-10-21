@@ -32,9 +32,13 @@ const entryForm = ref({ list_type: 'blacklist', value: '', reason: '' });
 const filter = ref('');
 
 /** 正在编辑的对象；为 null 时表示没有打开编辑区。 */
-const editingAsset = ref<{ id: number; label: string; keywords: string; notes: string } | null>(
-  null,
-);
+const editingAsset = ref<{
+  id: number;
+  value: string;
+  label: string;
+  keywords: string;
+  notes: string;
+} | null>(null);
 const editingEntry = ref<{
   id: number;
   value: string;
@@ -96,6 +100,7 @@ function startEditAsset(asset: AssetView) {
   error.value = '';
   editingAsset.value = {
     id: asset.id,
+    value: asset.value,
     label: asset.label,
     keywords: asset.brand_keywords.join(', '),
     notes: asset.notes,
@@ -110,6 +115,7 @@ async function saveAsset() {
   notice.value = '';
   try {
     await api.put(`/admin/assets/${draft.id}`, {
+      value: draft.value.trim(),
       label: draft.label.trim(),
       brand_keywords: keywords(draft.keywords),
       notes: draft.notes.trim(),
@@ -340,6 +346,10 @@ onMounted(load);
       <h3>编辑资产</h3>
       <div class="form-grid">
         <label>
+          <span>域名或 URL</span>
+          <input v-model="editingAsset.value" type="text" placeholder="example.com" />
+        </label>
+        <label>
           <span>品牌名</span>
           <input v-model="editingAsset.label" type="text" />
         </label>
@@ -417,6 +427,7 @@ onMounted(load);
       <thead>
         <tr>
           <th>类别</th>
+          <th>来源</th>
           <th>值</th>
           <th>理由</th>
           <th>过期时间</th>
@@ -427,6 +438,11 @@ onMounted(load);
       <tbody>
         <tr v-for="entry in entries" :key="entry.id">
           <td>{{ listTypeLabels[entry.list_type] ?? entry.list_type }}</td>
+          <td>
+            <span class="badge" :class="entry.source === 'protected_asset' ? 'ok' : 'muted'">
+              {{ entry.source === 'protected_asset' ? '受保护资产' : '手动维护' }}
+            </span>
+          </td>
           <td>{{ entry.value }}</td>
           <td class="muted">{{ entry.reason || '—' }}</td>
           <td class="muted">{{ entry.expires_at ? formatTime(entry.expires_at) : '长期' }}</td>
@@ -436,21 +452,29 @@ onMounted(load);
             </span>
           </td>
           <td>
-            <button class="ghost small" type="button" :disabled="busy" @click="startEditEntry(entry)">
-              编辑
-            </button>
-            <button
-              class="ghost small danger"
-              type="button"
-              :disabled="busy"
-              @click="removeEntry(entry)"
-            >
-              删除
-            </button>
+            <template v-if="entry.editable !== false">
+              <button
+                class="ghost small"
+                type="button"
+                :disabled="busy"
+                @click="startEditEntry(entry)"
+              >
+                编辑
+              </button>
+              <button
+                class="ghost small danger"
+                type="button"
+                :disabled="busy"
+                @click="removeEntry(entry)"
+              >
+                删除
+              </button>
+            </template>
+            <span v-else class="muted">在「受保护资产」中维护</span>
           </td>
         </tr>
         <tr v-if="entries.length === 0">
-          <td colspan="6">
+          <td colspan="7">
             <LoadingBlock v-if="loading" compact text="正在加载名单条目…" />
             <span v-else class="muted">当前类别下没有条目。</span>
           </td>

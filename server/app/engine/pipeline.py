@@ -814,11 +814,13 @@ def _crawler_failure_note(error: TrueSightError) -> str:
 
 
 def _llm_failure_note(error: TrueSightError) -> str:
-    """AI 研判失败的面向用户说明（缺模型与超时必须能区分开）。"""
+    """AI 研判失败的面向用户说明（缺模型 / 超时 / 上游拒绝必须能区分开）。"""
     if error.code is ErrorCode.CAPABILITY_UNAVAILABLE:
         return "未配置可用于 AI 研判的文本模型，本次未做 AI 复核。"
     if error.code is ErrorCode.UPSTREAM_UNAVAILABLE:
         return "大模型研判超时或不可用，本次未做 AI 复核。"
+    if error.code is ErrorCode.UPSTREAM_REJECTED:
+        return "大模型拒绝了本次研判请求（可能触发内容安全策略或额度限制），本次未做 AI 复核。"
     return ""
 
 

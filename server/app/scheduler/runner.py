@@ -338,7 +338,7 @@ class TaskRunner:
         notes: list[str] = []
         if failures:
             notes.append(f"{failures} 个候选域名评估失败，{NOTES['assess_failed']}")
-        findings, dispositioned = await self._store_hits(
+        findings, dispositioned, finding_ids = await self._store_hits(
             hits, source=FindingSource.DGA, snapshot=snapshot, notes=notes
         )
         return TaskReport(
@@ -355,6 +355,8 @@ class TaskRunner:
                 "brands_total": len(snapshot.protected_domains),
                 "brands_covered": len(per_brand),
                 "per_brand": per_brand,
+                # 供「立即执行任务」直接拉取本轮成果；不额外增加表结构。
+                "finding_ids": finding_ids,
             },
         )
 
@@ -396,7 +398,7 @@ class TaskRunner:
         ]
 
         notes: list[str] = []
-        findings, dispositioned = await self._store_hits(
+        findings, dispositioned, finding_ids = await self._store_hits(
             hits, source=FindingSource.INTEL, snapshot=snapshot, notes=notes
         )
         return TaskReport(
@@ -405,7 +407,7 @@ class TaskRunner:
             dispositioned=dispositioned,
             executed=("list_snapshot", "feed", "watch", "record"),
             notes=tuple(notes),
-            details=report.as_dict(),
+            details={**report.as_dict(), "finding_ids": finding_ids},
         )
 
     # -- 任务实现：历史命中重扫 -------------------------------------------
@@ -441,7 +443,7 @@ class TaskRunner:
         if failures:
             notes.append(f"{failures} 条历史命中评估失败，{NOTES['assess_failed']}")
         # 重扫不改动已有来源，因此这里显式传 ``source=None``（保持原样）。
-        findings, dispositioned = await self._store_hits(
+        findings, dispositioned, finding_ids = await self._store_hits(
             hits, source=None, snapshot=self._lists.snapshot(), notes=notes
         )
         return TaskReport(
@@ -450,7 +452,12 @@ class TaskRunner:
             dispositioned=dispositioned,
             executed=("load_findings", "assess", "record"),
             notes=tuple(notes),
-            details={"candidates": len(rows), "assessed": len(hits), "failed": failures},
+            details={
+                "candidates": len(rows),
+                "assessed": len(hits),
+                "failed": failures,
+                "finding_ids": finding_ids,
+            },
         )
 
     # -- 任务实现：补齐取证 -----------------------------------------------
@@ -655,13 +662,18 @@ class TaskRunner:
         source: FindingSource | None,
         snapshot: ListSnapshot,
         notes: list[str],
-    ) -> tuple[int, int]:
-        """把命中落库，并对进入人审队列的记录做处置（条数受配置约束）。"""
+    ) -> tuple[int, int, list[int]]:
+        """把命中落库，并对进入人审队列的记录做处置（条数受配置约束）。
+
+        :return: ``(落库条数, 已处置条数, 命中的数据库 id 列表)``。
+            id 列表随任务结果返回，界面据此展示「本次执行的成果」。
+        """
         limit = self._settings.schedule.max_findings_per_run
         ranked = sorted(hits, key=lambda item: -int(item.assessment.score))[:limit]
 
         findings = 0
         dispositioned = 0
+        finding_ids: list[int] = []
         for hit in ranked:
             try:
                 finding = self._recorder.upsert(
@@ -681,10 +693,11 @@ class TaskRunner:
                 )
                 continue
             findings += 1
+            finding_ids.append(finding.id)
             if hit.assessment.score >= REVIEW_THRESHOLD:
                 dispositioned += await self._dispose(finding.id, hit.assessment, notes)
 
-        return findings, dispositioned
+        return findings, dispositioned, finding_ids
 
     async def _dispose(self, finding_id: int, assessment: Any, notes: list[str]) -> int:
         """对一条命中做处置；未配置处置能力时如实说明。"""

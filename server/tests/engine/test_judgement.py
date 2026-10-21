@@ -159,6 +159,21 @@ async def test_judge_falls_back_to_general_purpose() -> None:
     assert registry.calls == [LlmPurpose.TEXT, LlmPurpose.GENERAL]
 
 
+async def test_judge_falls_back_to_report_purpose() -> None:
+    """只配了 REPORT 分工时，AI 研判仍可用（否则能力健康会一直显示失败）。"""
+    registry = FakeRegistry({LlmPurpose.REPORT: response(PAYLOAD)})
+    judge = LlmJudge(registry=registry)  # type: ignore[arg-type]
+
+    result = await judge.judge(domain="bad.test", url="", text="页面正文")
+
+    assert result.verdict == "dangerous"
+    assert registry.calls == [
+        LlmPurpose.TEXT,
+        LlmPurpose.GENERAL,
+        LlmPurpose.REPORT,
+    ]
+
+
 async def test_judge_raises_visible_error_when_no_provider() -> None:
     judge = LlmJudge(registry=FakeRegistry({}))  # type: ignore[arg-type]
 

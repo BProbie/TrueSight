@@ -5,15 +5,28 @@
  * 这里没有「检查更新」按钮：向第三方服务询问部署版本会外发部署信息，
  * 与本方案的隐私定位冲突；升级由部署者自行拉取代码完成（见页面底部说明）。
  */
-import { onMounted, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 
 import { ApiError, api, formatBytes, type UpdatesView } from '@truesight/shared';
 
 import LoadingBlock from '../components/LoadingBlock.vue';
 
+/** 发布阶段的中文展示；未知值原样显示，方便排查新版后端。 */
+const STAGE_LABELS: Record<string, string> = {
+  stable: '正式版',
+  beta: '公测版',
+  MVP: 'MVP（已结束）',
+};
+
 const page = ref<UpdatesView | null>(null);
 const error = ref('');
 const loading = ref(false);
+
+const stageLabel = computed(() => {
+  const stage = page.value?.stage;
+  if (!stage) return '';
+  return STAGE_LABELS[stage] ?? stage;
+});
 
 async function load() {
   error.value = '';
@@ -62,7 +75,7 @@ onMounted(load);
           <div class="label">服务端版本</div>
         </div>
         <div class="stat">
-          <div class="value">{{ page.stage }}</div>
+          <div class="value" :title="page.stage">{{ stageLabel }}</div>
           <div class="label">发布阶段</div>
         </div>
         <div class="stat">
@@ -132,8 +145,8 @@ onMounted(load);
       <h3>升级说明</h3>
       <ul>
         <li v-for="note in page.notes" :key="note" class="muted">{{ note }}</li>
-        <li v-if="page.stage === 'MVP'" class="muted">
-          当前为 MVP 阶段：功能可用，但接口与数据结构仍可能调整；正式版本从 1.0.0 起。
+        <li v-if="page.stage === 'stable'" class="muted">
+          当前为 {{ page.version }} 正式版：接口与数据结构遵循语义化版本；升级前仍建议备份。
         </li>
         <li class="muted">升级前建议备份：data/db 下数据库文件与 data/evidence 证据目录。</li>
       </ul>

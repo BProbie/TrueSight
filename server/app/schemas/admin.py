@@ -94,8 +94,11 @@ class AssetCreateRequest(_Request):
 
 
 class AssetUpdateRequest(_Request):
-    """更新受保护资产。"""
+    """更新受保护资产（域名也允许修改）。"""
 
+    value: str | None = Field(
+        default=None, min_length=1, max_length=512, description="新的域名或 URL；留空表示不改"
+    )
     label: str | None = Field(default=None, max_length=128)
     brand_keywords: list[str] | None = None
     enabled: bool | None = None

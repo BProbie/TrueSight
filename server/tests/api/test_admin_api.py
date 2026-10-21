@@ -478,7 +478,7 @@ def test_settings_reset_requires_confirmation_and_restores_defaults(
 
     assert response.status_code == 200
     body = response.json()
-    assert body["reset"] == body["total"] == 32
+    assert body["reset"] == body["total"] == 34
     assert settings.protection_level == 2
     assert settings.schedule.enabled is False
     assert all(item["source"] == "default" for item in body["items"])
@@ -530,6 +530,115 @@ def test_findings_support_pagination_and_filters(admin_client: TestClient) -> No
 
     invalid = admin_client.get("/api/v1/admin/findings", params={"risk_level": "nope"})
     assert invalid.status_code == 422
+
+
+def test_settings_audit_redacts_standing_ticket(admin_client: TestClient) -> None:
+    """常驻票据属于凭证：审计只记录「改过」，不得出现明文。"""
+    ticket = "unit-standing-ticket-value"
+    response = admin_client.put(
+        "/api/v1/admin/settings",
+        json={
+            "values": {
+                "report.standing_ticket_enabled": True,
+                "report.standing_ticket": ticket,
+            }
+        },
+    )
+    assert response.status_code == 200
+
+    from app.db.models import AuditLogRecord
+    from sqlalchemy import select
+
+    context = _context(admin_client)
+    with context.database.session_scope() as session:
+        rows = list(
+            session.execute(
+                select(AuditLogRecord)
+                .where(AuditLogRecord.action == "settings.update")
+                .order_by(AuditLogRecord.id.desc())
+            ).scalars()
+        )
+        detail = rows[0].detail
+
+    assert detail["values"]["report.standing_ticket"] == "***"
+    assert ticket not in str(detail)
+
+
+def test_asset_domain_can_be_edited(admin_client: TestClient) -> None:
+    """受保护资产的域名本身可改，白名单视图同步更新。"""
+    created = admin_client.post("/api/v1/admin/assets", json={"value": "old-asset.example"}).json()
+    updated = admin_client.put(
+        f"/api/v1/admin/assets/{created['id']}", json={"value": "new-asset.example"}
+    )
+
+    assert updated.status_code == 200
+    assert updated.json()["value"] == "new-asset.example"
+
+    listed = admin_client.get("/api/v1/admin/lists", params={"list_type": "whitelist"}).json()[
+        "items"
+    ]
+    values = {item["value"] for item in listed}
+    assert "new-asset.example" in values
+    assert "old-asset.example" not in values
+
+
+def test_asset_domain_edit_rejects_conflict(admin_client: TestClient) -> None:
+    first = admin_client.post("/api/v1/admin/assets", json={"value": "first-asset.example"}).json()
+    admin_client.post("/api/v1/admin/assets", json={"value": "second-asset.example"})
+
+    response = admin_client.put(
+        f"/api/v1/admin/assets/{first['id']}", json={"value": "second-asset.example"}
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "conflict"
+
+
+def test_protected_assets_are_visible_in_whitelist_view(admin_client: TestClient) -> None:
+    """受保护资产自动成为白名单成员，名单页必须能看到（只读合成行）。"""
+    created = admin_client.post(
+        "/api/v1/admin/assets", json={"value": "visible-asset.example"}
+    ).json()
+
+    listed = admin_client.get("/api/v1/admin/lists", params={"list_type": "whitelist"}).json()[
+        "items"
+    ]
+    row = next(item for item in listed if item["value"] == "visible-asset.example")
+
+    assert row["source"] == "protected_asset"
+    assert row["editable"] is False
+    assert row["asset_id"] == created["id"]
+
+
+def test_findings_can_be_scoped_to_a_task_result(admin_client: TestClient) -> None:
+    """立即执行任务后按 id 拉取本轮成果：只返回这些命中，且仍支持分页/筛选语义。"""
+    first = _seed_finding(admin_client, domain="first.example")
+    second = _seed_finding(admin_client, domain="second.example")
+
+    one = admin_client.get("/api/v1/admin/findings", params={"ids": str(second)}).json()
+    assert one["total"] == 1
+    assert one["items"][0]["id"] == second
+
+    both = admin_client.get("/api/v1/admin/findings", params={"ids": f"{first},{second}"}).json()
+    assert both["total"] == 2
+
+    empty = admin_client.get("/api/v1/admin/findings", params={"ids": ""}).json()
+    assert empty["total"] == 2  # 空串表示不过滤
+
+    invalid = admin_client.get("/api/v1/admin/findings", params={"ids": "abc"})
+    assert invalid.status_code == 400
+
+
+def test_capability_health_has_chinese_labels(admin_client: TestClient) -> None:
+    """能力健康以中文为主文案，英文值仍保留给日志排查。"""
+    payload = admin_client.get("/api/v1/admin/services").json()
+    by_key = {item["capability"]: item for item in payload["capabilities"]}
+
+    assert by_key["crawler"]["label"] == "页面抓取"
+    assert by_key["dga_typosquat"]["label"] == "域名形近筛查"
+    assert by_key["abuse_channel"]["label"] == "对外举报通道"
+    assert by_key["llm_judgement"]["label"] == "AI 研判"
+    assert by_key["crawler"]["state_label"] in {"可用", "降级运行", "不可用"}
 
 
 def test_findings_filter_by_page_content_availability(admin_client: TestClient) -> None:
@@ -865,8 +974,8 @@ def test_public_mode_hides_log_export(public_client: TestClient) -> None:
 def test_updates_reports_self_checks(admin_client: TestClient) -> None:
     payload = admin_client.get("/api/v1/admin/updates").json()
 
-    assert payload["version"] == "1.0.0-MVP"
-    assert payload["stage"] == "MVP"
+    assert payload["version"] == "1.0.0"
+    assert payload["stage"] == "stable"
     assert payload["mode"] == "local"
     assert payload["checks"]
     # 证据目录由启动流程确保存在

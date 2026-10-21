@@ -383,6 +383,25 @@ async def test_steps_are_skipped_when_all_capabilities_unavailable(
     assert outcome.attempts == 0
 
 
+async def test_missing_provider_does_not_trip_the_breaker(
+    registry: CapabilityRegistry,
+) -> None:
+    """「没配置模型」是部署缺项，不是服务商故障；不能因此把能力标成不可用。"""
+
+    async def no_provider() -> str:
+        raise CapabilityUnavailableError("没有可用于文本研判的供应商")
+
+    for _ in range(5):
+        outcome = await run_with_fallback(
+            [no_provider],
+            capabilities=[Capability.LLM_JUDGEMENT],
+            registry=registry,
+        )
+        assert outcome.succeeded is False
+
+    assert registry.state_of(Capability.LLM_JUDGEMENT) is CapabilityState.AVAILABLE
+
+
 async def test_empty_step_sequence_yields_unsuccessful_outcome() -> None:
     outcome = await run_with_fallback([])
     assert outcome.succeeded is False

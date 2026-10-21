@@ -307,6 +307,9 @@ async def test_typosquat_scan_generates_probes_and_records_hits(database: Databa
     assert len(set(assessor.calls)) == len(assessor.calls)
     assert "example.com" not in assessor.calls
     assert outcome.findings == len(_findings(database)) == outcome.scanned
+    # 任务结果携带本轮命中的 id，界面据此展示「本次执行的成果」。
+    assert len(outcome.details["finding_ids"]) == outcome.findings
+    assert set(outcome.details["finding_ids"]) == {row.id for row in _findings(database)}
     assert outcome.executed == ("list_snapshot", "generate", "assess", "record")
     assert outcome.skipped == ()
     assert outcome.details["variants"] <= 5

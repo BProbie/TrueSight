@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 from dataclasses import dataclass
 from datetime import timedelta
@@ -96,8 +97,12 @@ class ReportService:
         # 1) 限流（恶意并发与刷队列的第一道闸门）
         self._security.rate_limiter.check(f"report:{client_key}")
 
-        # 2) 高保护等级下要求人工点击验证
-        if self._settings.protection_level >= self._settings.goto.human_verify_from_level:
+        # 2) 高保护等级下要求人工点击验证。
+        #    常驻票据是管理员显式开启的受控通道；未开启或未配置时完全走短时效票据。
+        if (
+            self._settings.protection_level >= self._settings.goto.human_verify_from_level
+            and not self._standing_ticket_matches(human_token)
+        ):
             self._security.human.require(human_token, client_key)
 
         target = self._normalize(target_raw)
@@ -161,6 +166,15 @@ class ReportService:
         target = normalize_url(raw)
         self._ssrf.assert_allowed(target)
         return target
+
+    def _standing_ticket_matches(self, token: str | None) -> bool:
+        """常驻票据校验（恒时比较；未启用/未配置/未提供一律不通过）。"""
+        config = self._settings.report
+        if not config.standing_ticket_enabled or not config.standing_ticket:
+            return False
+        if not token:
+            return False
+        return hmac.compare_digest(token.strip(), config.standing_ticket)
 
     def _find_recent_duplicate(self, domain: str) -> ReportSubmission | None:
         threshold = utcnow() - timedelta(minutes=DUPLICATE_WINDOW_MINUTES)

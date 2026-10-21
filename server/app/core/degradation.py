@@ -22,6 +22,7 @@ from typing import Any
 
 from app.core.errors import (
     CapabilityUnavailableError,
+    ErrorCode,
     InputError,
     TrueSightError,
     to_truesight_error,
@@ -63,6 +64,21 @@ class Capability(enum.StrEnum):
     # -- L3 处置层 --
     ABUSE_CHANNEL = "abuse_channel"
 
+
+#: 能力 → 中文名（界面以中文为主、英文标识为辅）。
+CAPABILITY_LABELS: dict[Capability, str] = {
+    Capability.DGA_TYPOSQUAT: "域名形近筛查",
+    Capability.RDAP_WHOIS: "域名注册信息（RDAP/WHOIS）",
+    Capability.DNS_RESOLVE: "DNS 解析",
+    Capability.THREAT_INTEL: "威胁情报比对",
+    Capability.CRAWLER: "页面抓取",
+    Capability.TEXT_SEMANTIC: "文本语义分析",
+    Capability.SSL_ICP: "证书与备案核验",
+    Capability.VISUAL_SIMILARITY: "视觉相似度比对",
+    Capability.LLM_JUDGEMENT: "AI 研判",
+    Capability.REPORT_GENERATION: "研判报告生成",
+    Capability.ABUSE_CHANNEL: "对外举报通道",
+}
 
 #: 能力 → 层级。
 CAPABILITY_TIER: dict[Capability, CapabilityTier] = {
@@ -166,6 +182,14 @@ class CapabilityState(enum.StrEnum):
     AVAILABLE = "available"  # 正常
     DEGRADED = "degraded"  # 曾失败或受限，但仍可尝试（半开/降级运行）
     UNAVAILABLE = "unavailable"  # 已熔断或被管理员关闭
+
+
+#: 能力状态 → 中文名（界面主文案；英文值仍保留在 API 中作为稳定标识）。
+CAPABILITY_STATE_LABELS: dict[CapabilityState, str] = {
+    CapabilityState.AVAILABLE: "可用",
+    CapabilityState.DEGRADED: "降级运行",
+    CapabilityState.UNAVAILABLE: "不可用",
+}
 
 
 @dataclass
@@ -455,7 +479,14 @@ async def run_with_fallback[T](
         except BaseException as exc:
             error = to_truesight_error(exc)
             errors.append(error)
-            if registry is not None and capability is not None:
+            # 「没有配置 / 未接入」是部署缺项，不是服务商故障：
+            # 把它计入熔断会让「没配文本模型」显示成「AI 研判总是失败」，
+            # 而且补上配置后还要等熔断冷却，属于错误归因。
+            if (
+                registry is not None
+                and capability is not None
+                and error.code is not ErrorCode.CAPABILITY_UNAVAILABLE
+            ):
                 registry.mark_failure(capability, reason=str(error))
             if on_failure is not None:
                 on_failure(index, error)

@@ -44,7 +44,7 @@ class SettingSpec:
     #: 在 :class:`~app.core.config.Settings` 上的字段路径。
     path: tuple[str, ...]
     label: str
-    kind: str  # "bool" | "int" | "float"
+    kind: str  # "bool" | "int" | "float" | "str"
     scope: str = "basic"
     minimum: float | None = None
     maximum: float | None = None
@@ -54,6 +54,8 @@ class SettingSpec:
     #:
     #: 如实标注而不是假装「立即生效」：改完没效果却没人知道为什么，是最坏的体验。
     restart_required: bool = False
+    #: 是否属于凭证类值：日志与审计里必须遮蔽，绝不写入明文。
+    secret: bool = False
 
     def read(self, settings: Settings) -> Any:
         """读取当前生效值。"""
@@ -75,6 +77,27 @@ class SettingSpec:
             if isinstance(raw, str) and raw.strip().lower() in {"true", "false", "1", "0"}:
                 return raw.strip().lower() in {"true", "1"}
             raise InputError("该设置只能是布尔值", detail={"key": self.key})
+
+        if self.kind == "str":
+            if not isinstance(raw, str):
+                raise InputError("该设置必须是文本", detail={"key": self.key})
+            value = raw.strip()
+            # 空串表示「清空该设置」（例如停用常驻票据后不想留着旧值）。
+            if not value:
+                return ""
+            if self.minimum is not None and len(value) < self.minimum:
+                raise InputError(
+                    f"{self.label}长度不能小于 {int(self.minimum)} 个字符",
+                    detail={"key": self.key},
+                )
+            if self.maximum is not None and len(value) > self.maximum:
+                raise InputError(
+                    f"{self.label}长度不能大于 {int(self.maximum)} 个字符",
+                    detail={"key": self.key},
+                )
+            if any(ord(char) < 32 or ord(char) == 127 for char in value):
+                raise InputError("该设置不能包含控制字符", detail={"key": self.key})
+            return value
 
         if isinstance(raw, bool):
             raise InputError("该设置必须是数字", detail={"key": self.key})
@@ -221,6 +244,26 @@ MUTABLE_SETTINGS: tuple[SettingSpec, ...] = (
         minimum=30,
         maximum=3600,
         note="举报提交时人机验证票据的有效期；与中转续行票据相互独立。",
+    ),
+    SettingSpec(
+        key="report.standing_ticket_enabled",
+        path=("report", "standing_ticket_enabled"),
+        label="启用常驻验证票据",
+        kind="bool",
+        scope="report",
+        note="关闭时只接受短时效挑战票据；开启后知道常驻票据的人都能跳过举报人机验证，请谨慎使用。",
+    ),
+    SettingSpec(
+        key="report.standing_ticket",
+        path=("report", "standing_ticket"),
+        label="常驻验证票据",
+        kind="str",
+        scope="report",
+        unit="字符",
+        minimum=8,
+        maximum=128,
+        note="人工设置、长期有效的固定票据，适合受控渠道/内部联调；留空时不生效。",
+        secret=True,
     ),
     # -- 抓取与合规 -------------------------------------------------------
     SettingSpec(
@@ -459,6 +502,12 @@ MUTABLE_SETTINGS: tuple[SettingSpec, ...] = (
 SPECS_BY_KEY: dict[str, SettingSpec] = {spec.key: spec for spec in MUTABLE_SETTINGS}
 
 
+def is_secret_setting(key: str) -> bool:
+    """该设置项是否属于凭证类（日志/审计必须遮蔽）。"""
+    spec = SPECS_BY_KEY.get(key)
+    return bool(spec and spec.secret)
+
+
 @dataclass(frozen=True, slots=True)
 class SettingView:
     """一条设置的当前状态（含来源，便于排查「到底哪个值在生效」）。"""
@@ -593,7 +642,8 @@ class SettingsStore:
                 logging.INFO,
                 "设置已更新",
                 key=spec.key,
-                value=value,
+                # 凭证类设置只记录「改过」，不把明文写进日志。
+                value="***" if spec.secret else value,
                 scope=spec.scope,
             )
 
@@ -679,4 +729,5 @@ __all__ = [
     "SettingSpec",
     "SettingView",
     "SettingsStore",
+    "is_secret_setting",
 ]

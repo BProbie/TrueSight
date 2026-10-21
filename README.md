@@ -3,7 +3,8 @@
 **旁路式金融品牌仿冒网站防护组件** —— 在用户点击外链的那一刻做一次安全裁决，
 并把「发现 → 研判 → 取证 → 处置」串成一条**可解释、可降级、隐私最小化**的本地流水线。
 
-![tests](https://img.shields.io/badge/tests-1079%20passed-brightgreen)
+![version](https://img.shields.io/badge/version-1.0.0-blue)
+![tests](https://img.shields.io/badge/tests-1093%20passed-brightgreen)
 ![lint](https://img.shields.io/badge/ruff-clean-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
@@ -11,8 +12,8 @@
 > 本仓库是《大创方案》**上半部分（自研方案）** 的完整落地实现：
 > 服务端、检测引擎、本地管理后台、双前端、部署编排与文档。
 >
-> **阶段说明**：当前为 **MVP**（`1.0.0-MVP`）——功能可用、接口与数据结构仍可能调整；
-> 后续正式版沿用 `1.0.x` 起。
+> **版本说明**：当前为 **1.0.0 正式版**——接口与数据结构遵循语义化版本，
+> 后续兼容性变更按 `1.x` 递增。
 
 ---
 
@@ -42,7 +43,7 @@ powershell -File scripts/run.ps1 -BuildFrontend   # ② 构建前端并启动
 | 地址 | 内容 |
 | --- | --- |
 | <http://127.0.0.1:8000/> | 公网侧页面：仿冒态势 / 提交举报 / 拦截提示页 |
-| <http://127.0.0.1:8000/admin/> | 本地管理后台：首页 · 服务 · 模型 · 名单 · 设置 · 日志 · 更新 |
+| <http://127.0.0.1:8000/admin/> | 本地管理后台：首页 · 服务 · 模型 · 名单 · 设置 · 日志 · 存储 · 更新 |
 | <http://127.0.0.1:8000/healthz> | 健康检查 |
 
 **1 分钟验证（无需任何外部账号，逐行复制即可）**：
@@ -74,7 +75,7 @@ curl.exe -s "http://127.0.0.1:8000/api/v1/dashboard?days=7"
 <http://127.0.0.1:8000/admin/> → 「名单」加一个品牌资产 → 「服务」页点「立即执行」跑一轮扫描
 → 「日志」页看命中详情与报告。完整演示脚本见 [docs/FAQ.md 第十二节](docs/FAQ.md#十二怎么演示最省事)。
 
-**跑一遍质量门禁**（与 CI 同款：静态检查 + 1079 项测试 + 前端构建）：
+**跑一遍质量门禁**（与 CI 同款：静态检查 + 1093 项测试 + 前端构建）：
 
 ```powershell
 powershell -File scripts/verify.ps1
@@ -159,10 +160,10 @@ server/        FastAPI 服务端（单代码库双模式：local 全功能 / pub
   app/api/       路由（public 一组 / local 管理后台一组）
   app/scheduler/ 周期任务编排与调度接线
   app/web.py     前端静态产物挂载
-  tests/         1079 项测试（与 app 结构镜像）
+  tests/         1093 项测试（与 app 结构镜像）
 frontend/      Vue 3 双前端（npm workspaces + Vite + TS）
   apps/web-client/     公网侧：看板 / 举报 / 拦截提示页
-  apps/admin-console/  本地管理后台：七模块
+  apps/admin-console/  本地管理后台：八页（含存储与更新）
   packages/shared/     共用的 API 客户端、类型契约、中文标签映射
 deploy/        Dockerfile（多阶段）· docker-compose · nginx 示例 · 部署清单
 scripts/       bootstrap.ps1 · run.ps1 · verify.ps1（PowerShell，跨版本可用）
@@ -191,7 +192,7 @@ docs/          架构 / 检测 / 接口 / 数据与隐私 / 开发 / 部署 / FA
 
 | 约束 | 守门方式 |
 | --- | --- |
-| 每个模块先有全绿测试才进下一个模块 | 1079 项测试；`scripts/verify.ps1` 一键复现 |
+| 每个模块先有全绿测试才进下一个模块 | 1093 项测试；`scripts/verify.ps1` 一键复现 |
 | 测试绝不访问真实网络 | 注入假抓取器 / 假证书检查器 / 假简历源，或用 `respx` 打桩 |
 | 外部失败归一化为项目错误类型 | `app/core/errors.py`；上层不认识 httpx/sqlalchemy 异常 |
 | 降级必须可见 | 计划内能力必然落在 executed ∪ skipped（有专门用例） |
