@@ -47,7 +47,7 @@ app/
 ├── services/      # 业务服务（名单、判定、举报、处置、取证、后台）
 ├── web.py         # 前端静态产物挂载（单进程部署用）
 └── utils/         # 无状态工具（URL 规范化、SSRF 判定、熵计算）
-tests/             # 与 app 结构镜像的测试（1031 项）
+tests/             # 与 app 结构镜像的测试（1033 项）
 ```
 
 ## 前端（可选）
@@ -63,6 +63,16 @@ npm run build          # 产出 apps/*/dist
 ```
 
 开发时可用 `npm run dev:web`（5173）/ `npm run dev:admin`（5174），两者都会把 `/api` 代理到本机 8000。
+
+## 打包为独立可执行文件（可选）
+
+在仓库根执行 `powershell -File scripts/build-exe.ps1`，产物为 `dist/TrueSight.exe`：
+内置 Python 运行时、全部依赖与前端产物，目标机无需安装任何环境。
+
+打包入口是 [run_server.py](run_server.py)（命令行参数 + 启动 Uvicorn）；
+路径解析见 [app/core/runtime.py](app/core/runtime.py) —— 它把「可写数据目录」
+（exe 旁的 `data/`）与「只读资源目录」（`_MEIPASS` 里的前端产物）分开，
+因此打包后数据不会写进临时目录。详见 [docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md#三独立可执行文件便携分发)。
 
 ## 接口速览
 

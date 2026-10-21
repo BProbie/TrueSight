@@ -29,6 +29,11 @@
 * **一键恢复默认设置**：设置页新增「恢复默认」按钮（`POST /api/v1/admin/settings/reset?confirm=true`）。
   恢复的是部署基线（启动时的 `.env` / 代码默认值），会清除全部界面覆盖并按默认值启停调度器；
   **只重置参数**，不删除资产、名单、模型供应商与日志；动作写 `settings.reset` 审计。
+* **独立可执行文件（零环境运行）**：新增 `scripts/build-exe.ps1`，把后端与两个前端一起打包成
+  单个 `dist/TrueSight.exe`（约 27 MB）。目标机不需要 Python / Node / 数据库；
+  首次运行在 exe 旁创建 `data/`，配置可放 exe 旁的 `.env`。
+  路径分流见 `app/core/runtime.py`（可写数据 vs 打包资源），入口为 `server/run_server.py`
+  （支持 `--host/--port/--mode/--data-dir/--no-browser`）。产物已在 `.gitignore` 中忽略。
 * **深浅主题切换**：公网侧与管理后台均提供「浅色 / 深色」选择框；偏好写入
   `localStorage` 并在两个入口间共享，未选择时跟随系统 `prefers-color-scheme`；
   主题在 Vue 挂载前应用，避免首屏闪烁。

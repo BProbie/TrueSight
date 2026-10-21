@@ -1,0 +1,109 @@
+﻿# =============================================================================
+# scripts/build-exe.ps1 —— 打包为独立可执行文件（目标机器无需 Python / Node）
+#
+# 构建阶段需要：
+#   * Python 3.12 虚拟环境（scripts/bootstrap.ps1 会自动准备）
+#   * Node 20+ 与 npm（只用于构建前端；产物会打进 exe）
+#   * 首次构建需要网络安装 PyInstaller
+#
+# 运行阶段不需要任何环境：单个 TrueSight.exe 即可。
+#
+# 用法：
+#   powershell -File scripts/build-exe.ps1
+#   powershell -File scripts/build-exe.ps1 -Clean                 # 清理后重建
+#   powershell -File scripts/build-exe.ps1 -SkipFrontend          # 已构建过前端
+#   powershell -File scripts/build-exe.ps1 -OutputDir release     # 自定义输出目录
+#
+# 产物：<仓库根>/dist/TrueSight.exe
+# 说明：可执行文件较大，已在 .gitignore 中忽略，不要提交到仓库。
+# =============================================================================
+
+param(
+    [string]$OutputDir = "dist",
+    [switch]$SkipFrontend,
+    [switch]$Clean
+)
+
+$ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $PSScriptRoot
+$server = Join-Path $root "server"
+$frontend = Join-Path $root "frontend"
+$python = Join-Path $server ".venv\Scripts\python.exe"
+$entry = Join-Path $server "run_server.py"
+
+Write-Host "==> 检查构建环境" -ForegroundColor Cyan
+if (-not (Test-Path $python)) {
+    Write-Host "未找到虚拟环境，先执行 scripts/bootstrap.ps1 ..." -ForegroundColor Yellow
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "bootstrap.ps1")
+    if ($LASTEXITCODE -ne 0) { throw "环境准备失败" }
+}
+if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
+    throw "未找到 npm。请安装 Node 20+（仅构建阶段需要；运行 exe 不需要）。"
+}
+
+Write-Host "==> 检查 PyInstaller" -ForegroundColor Cyan
+& $python -c "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('PyInstaller') else 1)" 2>$null
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "首次构建，安装 PyInstaller ..." -ForegroundColor Yellow
+    & $python -m pip install --disable-pip-version-check "pyinstaller>=6.11"
+    if ($LASTEXITCODE -ne 0) { throw "PyInstaller 安装失败（请检查网络或镜像源）" }
+}
+
+if (-not $SkipFrontend) {
+    Write-Host "==> 构建前端（产物会打进可执行文件）" -ForegroundColor Cyan
+    Push-Location $frontend
+    try {
+        $env:npm_config_cache = Join-Path $frontend ".npm-cache"
+        npm run build
+        if ($LASTEXITCODE -ne 0) { throw "前端构建失败" }
+    } finally {
+        Pop-Location
+    }
+}
+
+$webDist = Join-Path $frontend "apps\web-client\dist"
+$adminDist = Join-Path $frontend "apps\admin-console\dist"
+foreach ($dist in @($webDist, $adminDist)) {
+    if (-not (Test-Path (Join-Path $dist "index.html"))) {
+        throw "缺少前端产物：$dist。请先执行 npm run build，或去掉 -SkipFrontend。"
+    }
+}
+
+$distPath = Join-Path $root $OutputDir
+$workPath = Join-Path $root "build\pyinstaller"
+$specPath = Join-Path $root "build"
+
+if ($Clean) {
+    if (Test-Path $distPath) { Remove-Item -Recurse -Force $distPath }
+    if (Test-Path $workPath) { Remove-Item -Recurse -Force $workPath }
+}
+
+Write-Host "==> 运行 PyInstaller（onefile，含前端产物）" -ForegroundColor Cyan
+$pyInstallerArgs = @(
+    "-m", "PyInstaller",
+    "--noconfirm", "--clean",
+    "--onefile", "--console",
+    "--name", "TrueSight",
+    "--distpath", $distPath,
+    "--workpath", $workPath,
+    "--specpath", $specPath,
+    "--paths", $server,
+    "--collect-submodules", "uvicorn",
+    "--collect-submodules", "apscheduler",
+    "--hidden-import", "sqlalchemy.dialects.sqlite.pysqlite",
+    "--add-data", "$webDist;frontend/apps/web-client/dist",
+    "--add-data", "$adminDist;frontend/apps/admin-console/dist",
+    $entry
+)
+& $python @pyInstallerArgs
+if ($LASTEXITCODE -ne 0) { throw "PyInstaller 打包失败" }
+
+$exe = Join-Path $distPath "TrueSight.exe"
+if (-not (Test-Path $exe)) { throw "未找到输出文件：$exe" }
+$sizeMb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
+
+Write-Host ""
+Write-Host "打包完成：$exe（$sizeMb MB）" -ForegroundColor Green
+Write-Host "运行方式：双击 TrueSight.exe，或执行 `"$exe`" --port 8000 --no-browser" -ForegroundColor Green
+Write-Host "数据目录：exe 旁的 data\\（数据库、证据、日志都写在这里）。" -ForegroundColor Yellow
+Write-Host "配置：可在 exe 旁放置 .env（参照 server/.env.example），也可用命令行参数覆盖。" -ForegroundColor Yellow

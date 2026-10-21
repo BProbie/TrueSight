@@ -19,11 +19,20 @@ from pathlib import Path
 from pydantic import BaseModel, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-#: 服务端包根目录（``server/``）。用于把相对路径锚定到项目而非当前工作目录。
-SERVER_ROOT: Path = Path(__file__).resolve().parents[2]
+from app.core.runtime import bundle_dir, executable_dir, is_frozen
 
-#: 仓库根目录（``TrueSight/``）：前端构建产物默认放在这里。
-REPO_ROOT: Path = SERVER_ROOT.parent
+#: 打包运行时：**可写数据**放在可执行文件旁边，随 exe 移动、重启不丢。
+#: 源码运行时：锚定到 ``server/``，避免依赖当前工作目录。
+SERVER_ROOT: Path = executable_dir() if is_frozen() else Path(__file__).resolve().parents[2]
+
+#: 仓库根目录（源码运行）或打包资源根目录（打包运行）。
+REPO_ROOT: Path = bundle_dir() if is_frozen() else SERVER_ROOT.parent
+
+#: 前端产物根目录：源码在仓库 ``frontend/``，打包后在 ``_MEIPASS/frontend``。
+FRONTEND_ROOT: Path = REPO_ROOT / "frontend"
+
+#: 配置文件搜索顺序。打包后优先读 exe 旁的 ``.env``，方便用户改端口/密钥。
+ENV_FILES: tuple[str, ...] = (str(SERVER_ROOT / ".env"), ".env") if is_frozen() else (".env",)
 
 #: 初始占位密钥。对外提供服务前必须替换。
 PLACEHOLDER_SECRET = "CHANGE_ME_GENERATE_YOUR_OWN_KEY"
@@ -197,7 +206,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="TRUESIGHT_",
         env_nested_delimiter="__",
-        env_file=(".env",),
+        env_file=ENV_FILES,
         env_file_encoding="utf-8",
         case_sensitive=False,
         extra="ignore",
@@ -209,8 +218,9 @@ class Settings(BaseSettings):
     port: int = Field(default=8000, ge=1, le=65535)
 
     data_dir: Path = SERVER_ROOT / "data"
-    #: 前端目录（含两个应用的构建产物）；缺省指向仓库里的 ``frontend/``。
-    frontend_dir: Path = REPO_ROOT / "frontend"
+    #: 前端目录（含两个应用的构建产物）；源码指向仓库 ``frontend/``，
+    #: 打包后指向 ``_MEIPASS/frontend``（由 PyInstaller 一并打进可执行文件）。
+    frontend_dir: Path = FRONTEND_ROOT
     database_url: str = ""
     secret_key: SecretStr = SecretStr(PLACEHOLDER_SECRET)
     protection_level: int = Field(default=2, ge=0, le=5)

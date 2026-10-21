@@ -16,6 +16,12 @@ venv/
 htmlcov/
 .tox/
 
+# ---- 独立可执行文件（体积大，不提交）----
+# scripts/build-exe.ps1 的输出；只在本地构建与分发
+*.exe
+build/
+dist/
+
 # ---- Node / Frontend ----
 node_modules/
 .pnpm-store/

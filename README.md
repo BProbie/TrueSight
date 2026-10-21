@@ -3,7 +3,7 @@
 **旁路式金融品牌仿冒网站防护组件** —— 在用户点击外链的那一刻做一次安全裁决，
 并把「发现 → 研判 → 取证 → 处置」串成一条**可解释、可降级、隐私最小化**的本地流水线。
 
-![tests](https://img.shields.io/badge/tests-1031%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-1033%20passed-brightgreen)
 ![lint](https://img.shields.io/badge/ruff-clean-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
@@ -74,7 +74,7 @@ curl.exe -s "http://127.0.0.1:8000/api/v1/dashboard?days=7"
 <http://127.0.0.1:8000/admin/> → 「名单」加一个品牌资产 → 「服务」页点「立即执行」跑一轮扫描
 → 「日志」页看命中详情与报告。完整演示脚本见 [docs/FAQ.md 第十二节](docs/FAQ.md#十二怎么演示最省事)。
 
-**跑一遍质量门禁**（与 CI 同款：静态检查 + 1031 项测试 + 前端构建）：
+**跑一遍质量门禁**（与 CI 同款：静态检查 + 1033 项测试 + 前端构建）：
 
 ```powershell
 powershell -File scripts/verify.ps1
@@ -82,6 +82,27 @@ powershell -File scripts/verify.ps1
 
 不想用脚本？手动步骤见 [server/README.md](server/README.md)；
 容器部署见 [deploy/README.md](deploy/README.md)。
+
+---
+
+## 零环境运行：独立可执行文件
+
+最终用户不需要安装 Python 或 Node。构建一次，分发一个文件：
+
+```powershell
+powershell -File scripts/build-exe.ps1
+# 产物：dist/TrueSight.exe（已内置 Python 运行时与两个前端页面）
+```
+
+* **构建机**需要 Python 3.12 + Node 20；脚本会复用 `server/.venv`，首次自动安装 PyInstaller；
+* **目标机**不需要 Python、Node、数据库或任何运行库，双击即可启动并自动打开浏览器；
+* 首次运行会在 exe 旁创建 `data/`（SQLite、证据、日志都写在这里），请把 exe 放在可写目录；
+* 配置：在 exe 旁放 `.env`（参考 `server/.env.example`），或运行
+  `TrueSight.exe --port 8010 --mode public --no-browser`；
+* 可执行文件按平台构建（Windows 产出 `.exe`），体积较大，已在 `.gitignore` 中忽略；
+* 升级只需替换 exe，`data/` 与 `.env` 会保留。
+
+详细说明见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#三独立可执行文件便携分发)。
 
 ---
 
@@ -138,7 +159,7 @@ server/        FastAPI 服务端（单代码库双模式：local 全功能 / pub
   app/api/       路由（public 一组 / local 管理后台一组）
   app/scheduler/ 周期任务编排与调度接线
   app/web.py     前端静态产物挂载
-  tests/         1031 项测试（与 app 结构镜像）
+  tests/         1033 项测试（与 app 结构镜像）
 frontend/      Vue 3 双前端（npm workspaces + Vite + TS）
   apps/web-client/     公网侧：看板 / 举报 / 拦截提示页
   apps/admin-console/  本地管理后台：七模块
@@ -170,7 +191,7 @@ docs/          架构 / 检测 / 接口 / 数据与隐私 / 开发 / 部署 / FA
 
 | 约束 | 守门方式 |
 | --- | --- |
-| 每个模块先有全绿测试才进下一个模块 | 1031 项测试；`scripts/verify.ps1` 一键复现 |
+| 每个模块先有全绿测试才进下一个模块 | 1033 项测试；`scripts/verify.ps1` 一键复现 |
 | 测试绝不访问真实网络 | 注入假抓取器 / 假证书检查器 / 假简历源，或用 `respx` 打桩 |
 | 外部失败归一化为项目错误类型 | `app/core/errors.py`；上层不认识 httpx/sqlalchemy 异常 |
 | 降级必须可见 | 计划内能力必然落在 executed ∪ skipped（有专门用例） |
