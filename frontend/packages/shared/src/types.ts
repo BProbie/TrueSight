@@ -332,6 +332,11 @@ export interface DispositionResult {
   abuse: Record<string, unknown> | null;
 }
 
+/** 人工审核命中的响应：确认时会附带本次举报留痕的处置结果。 */
+export interface FindingReviewResult extends FindingView {
+  disposition?: DispositionResult | null;
+}
+
 export interface TaskOutcomeView {
   id: number;
   kind: string;

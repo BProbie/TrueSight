@@ -4,18 +4,20 @@
  *
  * 开关变更会写审计记录；周期任务开关还会联动启停调度器（后端保证）。
  */
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onActivated, onMounted, ref, watch } from 'vue';
 
 import {
   ApiError,
   api,
   FINDING_STATUS_LABELS,
+  formatBytes,
   formatTime,
   intentLabel,
   RISK_LABELS,
   riskClass,
   riskLabel,
   statusLabel,
+  type FindingReviewResult,
   type FindingView,
   type Paged,
   type ServiceState,
@@ -23,6 +25,7 @@ import {
 } from '@truesight/shared';
 
 import LoadingBlock from '../components/LoadingBlock.vue';
+import MarkdownView from '../components/MarkdownView.vue';
 import PaginationBar from '../components/PaginationBar.vue';
 import { navigate } from '../nav';
 
@@ -88,6 +91,50 @@ const taskResultSortBy = ref('score');
 const taskResultSortOrder = ref<'asc' | 'desc'>('desc');
 const taskResultKeyword = ref('');
 
+//: 本轮成果的内联展开：与日志页一致，允许多条同时展开。
+const expandedTaskIds = ref<Set<number>>(new Set());
+const taskDetails = ref<Record<number, FindingView>>({});
+const taskDetailLoadingIds = ref<Set<number>>(new Set());
+
+/** 已确认仿冒不再出现在本轮任务成果里；确认状态有自己的日志视图。 */
+const taskResultStatusOptions = computed(() =>
+  Object.entries(FINDING_STATUS_LABELS).filter(([value]) => value !== 'confirmed'),
+);
+
+/**
+ * 本轮执行结果的记忆：任务可能跑几十秒，刷新后不应该直接消失。
+ * 只保存任务摘要与 finding_ids（均为脱敏字段），不保存任何证据正文或请求体。
+ */
+const TASK_RESULT_KEY = 'truesight.admin.lastTaskResult';
+
+function readStoredTask(): TaskOutcomeView | null {
+  try {
+    const raw = globalThis.localStorage?.getItem(TASK_RESULT_KEY);
+    if (!raw) return null;
+    const data = JSON.parse(raw) as TaskOutcomeView;
+    if (!data || typeof data !== 'object') return null;
+    if (typeof data.status !== 'string' || !data.details || typeof data.details !== 'object') {
+      return null;
+    }
+    return data;
+  } catch {
+    // 存储损坏时按「没有历史结果」处理，不阻塞页面。
+    return null;
+  }
+}
+
+function persistLastTask() {
+  try {
+    if (lastTask.value) {
+      globalThis.localStorage?.setItem(TASK_RESULT_KEY, JSON.stringify(lastTask.value));
+    } else {
+      globalThis.localStorage?.removeItem(TASK_RESULT_KEY);
+    }
+  } catch {
+    // 隐私模式 / 配额满：记忆失效不影响当前结果展示。
+  }
+}
+
 function taskStatusLabel(value: string): string {
   return TASK_STATUS_LABELS[value] ?? value;
 }
@@ -127,6 +174,7 @@ function taskResultParams(extra: Record<string, string | number | undefined> = {
     limit: TASK_RESULT_PAGE_SIZE,
     offset: (taskResultPage.value - 1) * TASK_RESULT_PAGE_SIZE,
     status: taskResultStatus.value || undefined,
+    exclude_status: 'confirmed',
     risk_level: taskResultRisk.value || undefined,
     keyword: taskResultKeyword.value || undefined,
     sort_by: taskResultSortBy.value,
@@ -146,6 +194,19 @@ async function loadTaskResults() {
     const page = await api.get<Paged<FindingView>>('/admin/findings', taskResultParams());
     taskResults.value = page.items;
     taskResultTotal.value = page.total;
+    // 已确认/已排除的条目可能已移出本轮成果，清掉悬空的展开状态。
+    const present = new Set(page.items.map((item) => item.id));
+    for (const id of [...expandedTaskIds.value]) {
+      if (!present.has(id)) {
+        expandedTaskIds.value.delete(id);
+        delete taskDetails.value[id];
+      }
+    }
+    for (const id of expandedTaskIds.value) {
+      if (!taskDetails.value[id] && !taskDetailLoadingIds.value.has(id)) {
+        void loadTaskDetail(id);
+      }
+    }
     if (page.items.length === 0 && taskResultPage.value > 1) {
       taskResultPage.value = Math.max(1, Math.ceil(page.total / TASK_RESULT_PAGE_SIZE));
       await loadTaskResults();
@@ -155,6 +216,34 @@ async function loadTaskResults() {
   } finally {
     taskResultsLoading.value = false;
   }
+}
+
+/** 只允许 http/https：目标网址来自被判定站点，属不可信输入。 */
+function safeTargetUrl(raw: string | undefined): string {
+  const url = (raw ?? '').trim();
+  return /^https?:\/\//i.test(url) ? url : '';
+}
+
+async function loadTaskDetail(id: number) {
+  taskDetailLoadingIds.value.add(id);
+  try {
+    taskDetails.value[id] = await api.get<FindingView>(`/admin/findings/${id}`);
+  } catch (caught) {
+    error.value = caught instanceof ApiError ? caught.message : '读取命中详情失败';
+    expandedTaskIds.value.delete(id);
+  } finally {
+    taskDetailLoadingIds.value.delete(id);
+  }
+}
+
+function toggleTaskDetail(id: number) {
+  if (expandedTaskIds.value.has(id)) {
+    expandedTaskIds.value.delete(id);
+    delete taskDetails.value[id];
+    return;
+  }
+  expandedTaskIds.value.add(id);
+  void loadTaskDetail(id);
 }
 
 function applyTaskResultFilters() {
@@ -179,15 +268,46 @@ function gotoTaskResultPage(page: number) {
 /** 清除本轮成果，回到最简的执行框（不影响任务记录本身）。 */
 function clearTaskResults() {
   lastTask.value = null;
+  persistLastTask();
   taskResults.value = [];
   taskResultTotal.value = 0;
   taskResultPage.value = 1;
+  expandedTaskIds.value.clear();
+  taskDetails.value = {};
+  taskDetailLoadingIds.value.clear();
   taskResultStatus.value = '';
   taskResultRisk.value = '';
   taskResultKeyword.value = '';
   taskResultSortBy.value = 'score';
   taskResultSortOrder.value = 'desc';
   error.value = '';
+}
+
+async function reviewTaskFinding(id: number, decision: 'confirmed' | 'dismissed') {
+  busy.value = true;
+  notice.value = '';
+  try {
+    const payload = await api.post<FindingReviewResult>(`/admin/findings/${id}/review`, {
+      decision,
+      generate_abuse_trace: decision === 'confirmed',
+    });
+    if (decision === 'dismissed') {
+      notice.value = '已排除误报';
+    } else {
+      const disposition = payload.disposition;
+      notice.value = disposition?.degraded
+        ? `已确认仿冒；举报留痕存在降级：${
+            [...disposition.notes, ...disposition.skipped].filter(Boolean).join('；') ||
+            '请查看审计日志'
+          }`
+        : '已确认仿冒并生成举报留痕，条目已从本轮成果移入「确认仿冒」';
+    }
+    await loadTaskResults();
+  } catch (caught) {
+    error.value = caught instanceof ApiError ? caught.message : '审核失败';
+  } finally {
+    busy.value = false;
+  }
 }
 
 const featureLabels: Record<string, string> = {
@@ -282,6 +402,7 @@ async function runTask() {
   busy.value = true;
   notice.value = '';
   lastTask.value = null;
+  persistLastTask();
   taskResults.value = [];
   taskResultTotal.value = 0;
   taskResultPage.value = 1;
@@ -289,6 +410,7 @@ async function runTask() {
     lastTask.value = await api.post<TaskOutcomeView>('/admin/tasks/run', {
       kind: selectedTask.value,
     });
+    persistLastTask();
     notice.value = `任务已执行：${taskStatusLabel(lastTask.value.status)}`;
     // 本轮成果按任务返回的 finding_ids 拉取；没有产出时保持空列表。
     await loadTaskResults();
@@ -300,7 +422,17 @@ async function runTask() {
   }
 }
 
-onMounted(load);
+onMounted(() => {
+  // 先恢复上一次的执行结果：刷新后结果面板不会凭空消失。
+  const stored = readStoredTask();
+  if (stored) {
+    lastTask.value = stored;
+    void loadTaskResults();
+  }
+});
+
+// KeepAlive 每次回到本页都刷新服务状态；表单与结果面板保持原样。
+onActivated(load);
 </script>
 
 <template>
@@ -461,7 +593,7 @@ onMounted(load);
 
     <section class="panel">
       <h3>立即执行一次任务</h3>
-      <div class="form-grid">
+      <div class="row">
         <label>
           <span>任务类型（会记住上次选择）</span>
           <select v-model="selectedTask">
@@ -470,7 +602,7 @@ onMounted(load);
             </option>
           </select>
         </label>
-        <div class="form-actions">
+        <div style="flex: 0 0 auto">
           <button
             class="primary"
             :class="{ loading: busy }"
@@ -501,6 +633,9 @@ onMounted(load);
             <button class="ghost small" type="button" @click="clearTaskResults">清除结果</button>
           </div>
         </div>
+        <p class="notice" style="margin-bottom: 12px">
+          本轮结果会保存在本机浏览器中，刷新页面后仍在；「清除结果」会同时移除这份记忆。
+        </p>
 
         <table>
           <tbody>
@@ -526,7 +661,11 @@ onMounted(load);
               <span>处置状态</span>
               <select v-model="taskResultStatus" @change="applyTaskResultFilters">
                 <option value="">全部状态</option>
-                <option v-for="(label, value) in FINDING_STATUS_LABELS" :key="value" :value="value">
+                <option
+                  v-for="([value, label], index) in taskResultStatusOptions"
+                  :key="`${value}-${index}`"
+                  :value="value"
+                >
                   {{ label }}
                 </option>
               </select>
@@ -588,31 +727,156 @@ onMounted(load);
                 <th>页面内容</th>
                 <th>状态</th>
                 <th>最近发现</th>
+                <th>操作</th>
               </tr>
             </thead>
             <tbody>
-              <tr v-for="finding in taskResults" :key="finding.id">
-                <td>
-                  {{ finding.domain }}
-                  <div class="muted">{{ finding.url || '—' }}</div>
-                </td>
-                <td>
-                  <span class="badge" :class="riskClass(finding.risk_level)">
-                    {{ riskLabel(finding.risk_level) }}
-                  </span>
-                </td>
-                <td>{{ intentLabel(finding.intent) }}</td>
-                <td>{{ finding.score }}</td>
-                <td>
-                  <span class="badge" :class="contentClass(finding.content_accessible)">
-                    {{ contentLabel(finding.content_accessible) }}
-                  </span>
-                </td>
-                <td>{{ statusLabel(finding.status) }}</td>
-                <td class="muted">{{ formatTime(finding.last_seen_at) }}</td>
-              </tr>
+              <template v-for="finding in taskResults" :key="finding.id">
+                <tr :class="{ 'row-expanded': expandedTaskIds.has(finding.id) }">
+                  <td>
+                    {{ finding.domain }}
+                    <div class="muted">{{ finding.url || '—' }}</div>
+                  </td>
+                  <td>
+                    <span class="badge" :class="riskClass(finding.risk_level)">
+                      {{ riskLabel(finding.risk_level) }}
+                    </span>
+                  </td>
+                  <td>{{ intentLabel(finding.intent) }}</td>
+                  <td>{{ finding.score }}</td>
+                  <td>
+                    <span class="badge" :class="contentClass(finding.content_accessible)">
+                      {{ contentLabel(finding.content_accessible) }}
+                    </span>
+                  </td>
+                  <td>{{ statusLabel(finding.status) }}</td>
+                  <td class="muted">{{ formatTime(finding.last_seen_at) }}</td>
+                  <td>
+                    <div class="row-actions">
+                      <button
+                        class="primary small"
+                        type="button"
+                        :disabled="busy"
+                        @click="reviewTaskFinding(finding.id, 'confirmed')"
+                      >
+                        确认仿冒
+                      </button>
+                      <button
+                        class="ghost small"
+                        type="button"
+                        :disabled="busy"
+                        @click="reviewTaskFinding(finding.id, 'dismissed')"
+                      >
+                        排除
+                      </button>
+                      <a
+                        v-if="safeTargetUrl(finding.url)"
+                        class="button-link"
+                        :href="safeTargetUrl(finding.url)"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        referrerpolicy="no-referrer"
+                        title="在新标签页打开目标网址；站点内容不可信，请谨慎操作"
+                      >
+                        打开网址
+                      </a>
+                      <button
+                        class="ghost small"
+                        type="button"
+                        @click="toggleTaskDetail(finding.id)"
+                      >
+                        {{ expandedTaskIds.has(finding.id) ? '收起' : '展开' }}
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+                <tr v-if="expandedTaskIds.has(finding.id)" class="detail-row">
+                  <td colspan="8">
+                    <div class="inline-detail">
+                      <LoadingBlock
+                        v-if="taskDetailLoadingIds.has(finding.id)"
+                        compact
+                        text="正在加载详情…"
+                      />
+                      <template v-else-if="taskDetails[finding.id]">
+                        <dl class="detail-grid">
+                          <div>
+                            <dt>目标网址</dt>
+                            <dd>{{ taskDetails[finding.id].url || '—' }}</dd>
+                          </div>
+                          <div>
+                            <dt>所属品牌资产</dt>
+                            <dd>{{ taskDetails[finding.id].protected_asset || '—' }}</dd>
+                          </div>
+                          <div>
+                            <dt>首次 / 最近发现</dt>
+                            <dd>
+                              {{ formatTime(taskDetails[finding.id].first_seen_at) }} /
+                              {{ formatTime(taskDetails[finding.id].last_seen_at) }}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>已审核</dt>
+                            <dd>
+                              {{
+                                taskDetails[finding.id].reviewed_at
+                                  ? `${formatTime(taskDetails[finding.id].reviewed_at)}（${taskDetails[finding.id].reviewed_by}）`
+                                  : '—'
+                              }}
+                            </dd>
+                          </div>
+                        </dl>
+
+                        <h4 class="detail-subtitle">结论依据</h4>
+                        <ul class="task-reason-list">
+                          <li v-for="(reason, index) in taskDetails[finding.id].reasons" :key="index">
+                            {{ reason }}
+                          </li>
+                        </ul>
+
+                        <h4 class="detail-subtitle">证据链</h4>
+                        <table class="compact">
+                          <thead>
+                            <tr>
+                              <th>类型</th>
+                              <th>相对路径</th>
+                              <th>大小</th>
+                              <th>SHA-256（前 16 位）</th>
+                              <th>采集时间</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr
+                              v-for="evidence in taskDetails[finding.id].evidences ?? []"
+                              :key="evidence.id"
+                            >
+                              <td>{{ evidence.kind }}</td>
+                              <td class="muted">{{ evidence.relative_path || '（内联结构化数据）' }}</td>
+                              <td>{{ formatBytes(evidence.size_bytes) }}</td>
+                              <td class="muted">{{ evidence.sha256.slice(0, 16) }}</td>
+                              <td class="muted">{{ formatTime(evidence.captured_at) }}</td>
+                            </tr>
+                            <tr v-if="(taskDetails[finding.id].evidences ?? []).length === 0">
+                              <td colspan="5" class="muted">
+                                尚未取证（可在本页执行「取证补齐」，或在日志页处置）。
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+
+                        <h4 class="detail-subtitle">研判报告</h4>
+                        <MarkdownView
+                          v-if="taskDetails[finding.id].report_markdown"
+                          :source="taskDetails[finding.id].report_markdown ?? ''"
+                        />
+                        <p v-else class="muted">（尚未生成报告）</p>
+                      </template>
+                    </div>
+                  </td>
+                </tr>
+              </template>
               <tr v-if="taskResults.length === 0">
-                <td colspan="7">
+                <td colspan="8">
                   <LoadingBlock
                     v-if="taskResultsLoading"
                     compact

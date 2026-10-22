@@ -9,7 +9,7 @@
  * 分页与筛选都由后端完成：前端的 `total` 是过滤后的总数，避免「先取 50 条再前端筛选」
  * 造成的页数错乱与漏数据。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue';
+import { computed, onActivated, onBeforeUnmount, ref, watchEffect } from 'vue';
 
 import {
   ApiError,
@@ -25,6 +25,7 @@ import {
   riskLabel,
   statusLabel,
   type DispositionResult,
+  type FindingReviewResult,
   type FindingView,
   type LogPage,
   type Paged,
@@ -112,6 +113,8 @@ const LOGS_STATE_KEY = 'truesight.admin.logs.v1';
 const LOG_KINDS: readonly LogKind[] = ['tasks', 'audit', 'abuse', 'submissions'];
 
 interface StoredLogsState {
+  /** 命中视图：active=待处理命中（不含已确认），confirmed=确认仿冒。 */
+  findingView: 'active' | 'confirmed';
   findingStatus: string;
   findingRisk: string;
   findingSource: string;
@@ -168,6 +171,9 @@ function readLogsState(): Partial<StoredLogsState> {
       : [];
 
     return {
+      findingView:
+        (text('findingView', ['active', 'confirmed']) as 'active' | 'confirmed' | undefined) ??
+        'active',
       findingStatus: text('findingStatus', Object.keys(FINDING_STATUS_LABELS)) ?? '',
       findingRisk: text('findingRisk', Object.keys(RISK_LABELS)) ?? '',
       findingSource: text('findingSource', Object.keys(SOURCE_LABELS)) ?? '',
@@ -201,7 +207,11 @@ const findings = ref<FindingView[]>([]);
 const findingTotal = ref(0);
 const findingPage = ref(restored.findingPage ?? 1);
 const findingLoading = ref(false);
-const findingStatus = ref(restored.findingStatus ?? '');
+// 旧记忆可能把「处置状态 = 已确认」存成筛选条件：迁移成独立的确认视图，
+// 否则新主列表会同时「只看 confirmed」又「排除 confirmed」，永远是空的。
+const findingStatus = ref(
+  restored.findingStatus === 'confirmed' ? '' : (restored.findingStatus ?? ''),
+);
 const findingRisk = ref(restored.findingRisk ?? '');
 const findingSource = ref(restored.findingSource ?? '');
 // 「页面内容」默认「已取得内容」，并与其他筛选一样记忆；首次进入没有历史值时
@@ -211,6 +221,14 @@ const findingKeyword = ref(restored.findingKeyword ?? '');
 const findingDays = ref(restored.findingDays ?? '');
 const findingSortBy = ref(restored.findingSortBy ?? 'last_seen_at');
 const findingSortOrder = ref<'asc' | 'desc'>(restored.findingSortOrder ?? 'desc');
+const findingView = ref<'active' | 'confirmed'>(
+  restored.findingView ?? (restored.findingStatus === 'confirmed' ? 'confirmed' : 'active'),
+);
+
+/** 主命中列表不再重复提供「已确认」筛选：确认条目有自己的视图。 */
+const findingStatusOptions = computed(() =>
+  Object.entries(FINDING_STATUS_LABELS).filter(([value]) => value !== 'confirmed'),
+);
 
 // 详情内联展开：允许多条同时展开（便于对比），每条各自缓存自己的详情。
 // 展开状态也写入 localStorage；切回本页时按 id 重新拉取详情。
@@ -238,6 +256,7 @@ const busy = ref(false);
 /** 当前界面状态的完整快照（筛选 / 排序 / 分页 / 日志页签 / 展开的条目）。 */
 function logsSnapshot(): StoredLogsState {
   return {
+    findingView: findingView.value,
     findingStatus: findingStatus.value,
     findingRisk: findingRisk.value,
     findingSource: findingSource.value,
@@ -323,8 +342,10 @@ const logColumns = computed<Record<LogKind, { key: string; label: string }[]>>((
   submissions: [
     { key: 'target_domain', label: '目标域名' },
     { key: 'status', label: '状态' },
+    { key: 'finding_id', label: '关联命中' },
     { key: 'submitter_hash_prefix', label: '举报人指纹' },
     { key: 'created_at', label: '时间' },
+    { key: 'actions', label: '操作' },
   ],
 }));
 
@@ -358,10 +379,14 @@ async function loadPageSizes() {
 }
 
 function findingParams(extra: Record<string, string | number | undefined> = {}) {
+  const confirmedView = findingView.value === 'confirmed';
   return {
     limit: findingPageSize.value,
     offset: (findingPage.value - 1) * findingPageSize.value,
-    status: findingStatus.value || undefined,
+    // 确认视图固定只看 confirmed；主列表反过来排除 confirmed，
+    // 保证一条记录同一时间只出现在一个列表里。
+    status: confirmedView ? 'confirmed' : findingStatus.value || undefined,
+    exclude_status: confirmedView ? undefined : 'confirmed',
     risk_level: findingRisk.value || undefined,
     source: findingSource.value || undefined,
     accessible: findingAccessible.value || undefined,
@@ -426,6 +451,15 @@ function resetFindingFilters() {
 
 function gotoFindingPage(page: number) {
   findingPage.value = page;
+  collapseAllDetails();
+  void loadFindings();
+}
+
+/** 切换「命中记录 / 确认仿冒」视图：重置页码并收起旧详情。 */
+function switchFindingView(view: 'active' | 'confirmed') {
+  if (findingView.value === view) return;
+  findingView.value = view;
+  findingPage.value = 1;
   collapseAllDetails();
   void loadFindings();
 }
@@ -533,9 +567,24 @@ async function review(id: number, decision: 'confirmed' | 'dismissed') {
   busy.value = true;
   notice.value = '';
   try {
-    await api.post(`/admin/findings/${id}/review`, { decision });
-    notice.value = decision === 'confirmed' ? '已确认仿冒' : '已排除误报';
-    await loadDetail(id);
+    const payload = await api.post<FindingReviewResult>(`/admin/findings/${id}/review`, {
+      decision,
+      generate_abuse_trace: decision === 'confirmed',
+    });
+    if (decision === 'dismissed') {
+      notice.value =
+        findingView.value === 'confirmed'
+          ? '已排除仿冒，条目已回到「命中记录」'
+          : '已排除误报';
+    } else {
+      const disposition = payload.disposition;
+      notice.value = disposition?.degraded
+        ? `已确认仿冒并移入「确认仿冒」；举报留痕存在降级：${
+            [...disposition.notes, ...disposition.skipped].filter(Boolean).join('；') ||
+            '请查看审计日志'
+          }`
+        : '已确认仿冒并生成举报留痕，条目已移入「确认仿冒」';
+    }
     await loadFindings();
   } catch (caught) {
     error.value = caught instanceof ApiError ? caught.message : '审核失败';
@@ -544,19 +593,20 @@ async function review(id: number, decision: 'confirmed' | 'dismissed') {
   }
 }
 
-async function dispose(id: number, submitAbuse: boolean) {
+/** 处置只做取证与研判报告；举报留痕已并入「确认仿冒」。 */
+async function dispose(id: number) {
   busy.value = true;
   notice.value = '';
   try {
     const result = await api.post<DispositionResult>(`/admin/findings/${id}/dispose`, {
       collect_evidence: true,
       create_report: true,
-      submit_abuse: submitAbuse,
+      submit_abuse: false,
       confirm_abuse: false,
     });
     notice.value = result.degraded
       ? `处置完成（存在降级）：${result.notes.join('；') || result.skipped.join('、')}`
-      : '处置完成，未发生降级';
+      : '处置完成（取证与研判报告），未发生降级';
     await loadDetail(id);
     await loadFindings();
   } catch (caught) {
@@ -566,13 +616,51 @@ async function dispose(id: number, submitAbuse: boolean) {
   }
 }
 
+/** 举报投稿是否还在待处理流程中（决定是否显示确认/排除按钮）。 */
+function submissionIsOpen(status: unknown): boolean {
+  return ['received', 'pending_review', 'auto_verified'].includes(String(status));
+}
+
+async function reviewSubmission(id: number, decision: 'accepted' | 'rejected') {
+  busy.value = true;
+  error.value = '';
+  notice.value = '';
+  try {
+    const result = await api.post<{
+      status: string;
+      finding?: FindingView | null;
+      disposition?: DispositionResult | null;
+    }>(`/admin/submissions/${id}/review`, { decision });
+    if (decision === 'rejected') {
+      notice.value = '已排除该举报投稿';
+    } else if (result.finding) {
+      notice.value = result.disposition?.degraded
+        ? `已采纳投稿并确认关联命中，条目已移入「确认仿冒」；举报留痕存在降级：${
+            [...result.disposition.notes, ...result.disposition.skipped]
+              .filter(Boolean)
+              .join('；') || '请查看审计日志'
+          }`
+        : '已采纳投稿并确认关联命中，条目已移入「确认仿冒」，同时生成举报留痕';
+    } else {
+      notice.value = '已采纳投稿（该投稿没有关联命中，仅更新投稿状态）';
+    }
+    await Promise.all([loadLogs(), loadFindings()]);
+  } catch (caught) {
+    error.value = caught instanceof ApiError ? caught.message : '审核投稿失败';
+  } finally {
+    busy.value = false;
+  }
+}
+
 // -- 导出与清空 ------------------------------------------------------------
 
 function exportFindings(format: 'csv' | 'json') {
+  const confirmedView = findingView.value === 'confirmed';
   const url = apiUrl('/admin/findings/export', {
     format,
     limit: EXPORT_LIMIT,
-    status: findingStatus.value || undefined,
+    status: confirmedView ? 'confirmed' : findingStatus.value || undefined,
+    exclude_status: confirmedView ? undefined : 'confirmed',
     risk_level: findingRisk.value || undefined,
     source: findingSource.value || undefined,
     accessible: findingAccessible.value || undefined,
@@ -582,7 +670,8 @@ function exportFindings(format: 'csv' | 'json') {
     sort_order: findingSortOrder.value,
   });
   downloadFile(url);
-  notice.value = `已开始导出命中记录（${findingDays.value ? `最近 ${findingDays.value} 天` : '全部时间'}，最多 ${EXPORT_LIMIT} 条）`;
+  const scope = confirmedView ? '确认仿冒' : '命中记录';
+  notice.value = `已开始导出${scope}（${findingDays.value ? `最近 ${findingDays.value} 天` : '全部时间'}，最多 ${EXPORT_LIMIT} 条）`;
 }
 
 function exportLogs(format: 'csv' | 'json') {
@@ -665,6 +754,12 @@ function accessibleClass(value: boolean | null): string {
 function targetUrl(detail: FindingView | undefined): string {
   const raw = (detail?.url ?? '').trim();
   return /^https?:\/\//i.test(raw) ? raw : '';
+}
+
+/** 投稿里的目标网址同样属不可信输入，只放行 http/https。 */
+function safeTargetUrl(raw: unknown): string {
+  const value = typeof raw === 'string' ? raw.trim() : '';
+  return /^https?:\/\//i.test(value) ? value : '';
 }
 
 interface ReasonGroup {
@@ -787,7 +882,8 @@ function logCellLabel(key: string, value: unknown): string {
   return prettify(value);
 }
 
-onMounted(refreshAll);
+// 页面实例被 KeepAlive 缓存：每次回到本页重新取数，筛选条件保持不变。
+onActivated(refreshAll);
 </script>
 
 <template>
@@ -822,17 +918,41 @@ onMounted(refreshAll);
   <section class="panel">
     <div class="page-head">
       <div>
-        <h3>命中记录</h3>
+        <h3>{{ findingView === 'confirmed' ? '确认仿冒' : '命中记录' }}</h3>
         <p class="subtle">
           共 {{ findingTotal }} 条 · 每页 {{ findingPageSize }} 条（可在「设置 → 界面显示」调整）·
           当前第 {{ findingPage }} 页
+          <template v-if="findingView === 'confirmed'">
+            · 已确认条目从命中列表与本轮任务成果中移出
+          </template>
         </p>
       </div>
       <div class="toolbar">
+        <div class="segmented" role="tablist" aria-label="命中视图">
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="findingView === 'active'"
+            :class="{ active: findingView === 'active' }"
+            @click="switchFindingView('active')"
+          >
+            命中记录
+          </button>
+          <button
+            type="button"
+            role="tab"
+            :aria-selected="findingView === 'confirmed'"
+            :class="{ active: findingView === 'confirmed' }"
+            @click="switchFindingView('confirmed')"
+          >
+            确认仿冒
+          </button>
+        </div>
         <span v-if="findingLoading" class="badge muted">正在加载…</span>
         <button class="ghost small" type="button" @click="exportFindings('csv')">导出 CSV</button>
         <button class="ghost small" type="button" @click="exportFindings('json')">导出 JSON</button>
         <button
+          v-if="findingView === 'active'"
           class="ghost small danger"
           type="button"
           :disabled="busy || findingTotal === 0"
@@ -844,11 +964,15 @@ onMounted(refreshAll);
     </div>
 
     <div class="filter-bar">
-      <label>
+      <label v-if="findingView === 'active'">
         <span>处置状态</span>
         <select v-model="findingStatus" @change="applyFindingFilters">
           <option value="">全部状态</option>
-          <option v-for="(label, value) in FINDING_STATUS_LABELS" :key="value" :value="value">
+          <option
+            v-for="([value, label], index) in findingStatusOptions"
+            :key="`${value}-${index}`"
+            :value="value"
+          >
             {{ label }}
           </option>
         </select>
@@ -997,6 +1121,7 @@ onMounted(refreshAll);
                 <template v-else-if="detailsById[finding.id]">
                   <div class="detail-actions">
                     <button
+                      v-if="findingView === 'active'"
                       class="primary small"
                       type="button"
                       :disabled="busy"
@@ -1006,29 +1131,26 @@ onMounted(refreshAll);
                     </button>
                     <button
                       class="ghost small"
+                      :class="{ danger: findingView === 'confirmed' }"
                       type="button"
                       :disabled="busy"
                       @click="review(finding.id, 'dismissed')"
                     >
-                      排除误报
+                      {{ findingView === 'confirmed' ? '排除仿冒' : '排除误报' }}
                     </button>
                     <button
                       class="ghost small"
                       type="button"
                       :disabled="busy"
-                      @click="dispose(finding.id, false)"
+                      @click="dispose(finding.id)"
                     >
-                      重新处置
-                    </button>
-                    <button
-                      class="ghost small"
-                      type="button"
-                      :disabled="busy"
-                      @click="dispose(finding.id, true)"
-                    >
-                      处置并生成举报留痕
+                      处置（取证与报告）
                     </button>
                   </div>
+                  <p class="notice" style="margin: 0 0 12px">
+                    确认仿冒会同时生成一条举报留痕（默认演练，不对外发送）；
+                    处置只负责取证与研判报告，不产生留痕。
+                  </p>
 
                   <dl class="detail-grid">
                     <div>
@@ -1121,7 +1243,13 @@ onMounted(refreshAll);
         <tr v-if="findings.length === 0">
           <td colspan="8">
             <LoadingBlock v-if="findingLoading" compact text="正在加载命中记录…" />
-            <span v-else class="muted">没有符合条件命中记录。</span>
+            <span v-else class="muted">
+              {{
+                findingView === 'confirmed'
+                  ? '还没有确认仿冒的条目；在命中详情里点「确认仿冒」后会出现在这里。'
+                  : '没有符合条件命中记录。'
+              }}
+            </span>
           </td>
         </tr>
       </tbody>
@@ -1246,8 +1374,45 @@ onMounted(refreshAll);
       <tbody>
         <tr v-for="(row, index) in logs" :key="index">
           <td v-for="column in logColumns[logKind]" :key="column.key">
-            <span v-if="column.key === 'created_at'" class="muted">
+            <template v-if="column.key === 'actions'">
+              <div class="row-actions">
+                <template v-if="submissionIsOpen(row.status)">
+                  <button
+                    class="primary small"
+                    type="button"
+                    :disabled="busy"
+                    @click="reviewSubmission(Number(row.id), 'accepted')"
+                  >
+                    确认仿冒
+                  </button>
+                  <button
+                    class="ghost small"
+                    type="button"
+                    :disabled="busy"
+                    @click="reviewSubmission(Number(row.id), 'rejected')"
+                  >
+                    排除
+                  </button>
+                </template>
+                <span v-else class="muted">已处理</span>
+                <a
+                  v-if="safeTargetUrl(row.target_url)"
+                  class="button-link"
+                  :href="safeTargetUrl(row.target_url)"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  referrerpolicy="no-referrer"
+                  title="在新标签页打开投稿目标网址；站点内容不可信，请谨慎操作"
+                >
+                  打开网页
+                </a>
+              </div>
+            </template>
+            <span v-else-if="column.key === 'created_at'" class="muted">
               {{ formatTime(row[column.key] as string) }}
+            </span>
+            <span v-else-if="column.key === 'finding_id'" class="muted">
+              {{ row.finding_id ? `#${row.finding_id}` : '—' }}
             </span>
             <span v-else class="muted">{{ logCellLabel(column.key, row[column.key]) }}</span>
           </td>

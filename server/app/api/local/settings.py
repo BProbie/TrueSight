@@ -39,12 +39,13 @@ async def reset_settings(
     admin: AdminServiceDep,
     client_key: ClientKeyDep,
     confirm: Annotated[bool, Query(description="必须显式传 true 才执行重置")] = False,
+    scope: Annotated[str, Query(description="只重置某个分组（如 schedule）；留空重置全部")] = "",
 ) -> dict[str, object]:
-    """把所有可调参数恢复为部署基线（清除界面覆盖）。
+    """把可调参数恢复为部署基线（可只重置一个分组）。
 
     破坏性动作必须二次确认；重置范围只限设置项，**不会删除**资产、名单、
-    模型供应商与日志。重置动作写 ``settings.reset`` 审计。
+    模型供应商与日志。重置动作写 ``settings.reset`` 审计，``target`` 为分组或 ``all``。
     """
     if not confirm:
         raise InputError("恢复默认设置必须显式确认（confirm=true）")
-    return admin.reset_settings(client_key=client_key)
+    return admin.reset_settings(scope=scope, client_key=client_key)

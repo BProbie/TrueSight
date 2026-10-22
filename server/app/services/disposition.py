@@ -41,6 +41,7 @@ from app.engine.contracts import SiteAssessment
 from app.engine.reporting import ReportArtifact, ReportContext, ReportingPipeline
 from app.services.abuse import STATUS_SUBMITTED, AbuseOutcome, AbuseService
 from app.services.evidence import EvidenceCollector, EvidenceOutcome
+from app.services.findings import sync_dashboard_event
 
 logger = get_logger(__name__)
 
@@ -212,6 +213,7 @@ class DispositionService:
                     ),
                 )
                 if abuse_outcome is None:
+                    skipped.append("abuse")
                     notes.append(NOTES["abuse_failed"])
                 elif abuse_outcome.status == STATUS_SUBMITTED:
                     self._mark_reported(finding.id, actor)
@@ -323,6 +325,8 @@ class DispositionService:
             if finding.status in (FindingStatus.PENDING_REVIEW, FindingStatus.CONFIRMED):
                 finding.status = FindingStatus.REPORTED
                 finding.reviewed_by = actor
+                session.flush()
+                sync_dashboard_event(session, finding)
 
     def _load_finding(self, finding_id: int) -> Finding:
         with self._database.session_scope() as session:

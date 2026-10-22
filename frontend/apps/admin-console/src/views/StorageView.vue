@@ -6,11 +6,12 @@
  * **不提供**一键清空 —— 前者会让服务起不来，后者必须与数据库索引同步删除
  * （由「日志 → 清空命中」负责）。因此这里不展示「清理全部」这种按钮。
  */
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onActivated, onBeforeUnmount, ref, watch } from 'vue';
 
 import {
   ApiError,
   api,
+  DonutChart,
   formatBytes,
   type StorageActionResult,
   type StorageStats,
@@ -52,6 +53,27 @@ const diskPercent = computed(() => {
   const { total_bytes: total, used_bytes: used } = stats.value.disk;
   return total > 0 ? Math.min(100, Math.round((used / total) * 100)) : 0;
 });
+
+/** 数据目录构成：按占用从大到小，颜色跟随主题变量。 */
+const SCOPE_COLORS = [
+  'var(--accent)',
+  'var(--accent-strong)',
+  'var(--ok)',
+  'var(--warning)',
+  'var(--risk-high)',
+  'var(--muted)',
+];
+
+const scopeSegments = computed(() =>
+  [...(stats.value?.scopes ?? [])]
+    .filter((scope) => scope.bytes > 0)
+    .sort((left, right) => right.bytes - left.bytes)
+    .map((scope, index) => ({
+      label: scope.label,
+      value: scope.bytes,
+      color: SCOPE_COLORS[index % SCOPE_COLORS.length],
+    })),
+);
 
 async function load() {
   loading.value = true;
@@ -108,7 +130,8 @@ async function clean(target: string, label: string) {
   }
 }
 
-onMounted(load);
+// KeepAlive 每次回到本页重新统计占用，避免展示过期的空间数字。
+onActivated(load);
 </script>
 
 <template>
@@ -177,6 +200,16 @@ onMounted(load);
       <div class="storage-path">
         <span class="muted">数据目录</span>
         <code>{{ stats.data_dir }}</code>
+      </div>
+
+      <div class="chart-card" style="margin-bottom: var(--space-4)">
+        <h3>数据目录构成</h3>
+        <DonutChart
+          :segments="scopeSegments"
+          center-label="总占用"
+          :center-value="formatBytes(stats.total.bytes)"
+          :format-value="formatBytes"
+        />
       </div>
 
       <div class="usage">

@@ -12,12 +12,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 import pytest
 from app.core.config import Settings
-from app.db.enums import FindingSource, FindingStatus, Intent, RiskLevel
+from app.db.enums import FindingSource, FindingStatus, Intent, RiskLevel, SubmissionStatus
+from app.db.models import Finding, ReportSubmission
 from app.engine.contracts import SiteAssessment, Verdict
 from fastapi.testclient import TestClient
 
@@ -99,6 +101,26 @@ def _seed_finding(
         protected_asset="example.com",
     )
     return finding.id
+
+
+def _seed_submission(
+    client: TestClient,
+    *,
+    domain: str = "reported.example",
+    finding_id: int | None = None,
+    status: SubmissionStatus = SubmissionStatus.PENDING_REVIEW,
+) -> int:
+    """直接落一条举报投稿：测试只需要状态机，不需要再跑一次初筛。"""
+    with _context(client).database.session_scope() as session:
+        row = ReportSubmission(
+            target_domain=domain,
+            target_url=f"https://{domain}/login",
+            status=status,
+            finding_id=finding_id,
+        )
+        session.add(row)
+        session.flush()
+        return row.id
 
 
 def _audit_actions(client: TestClient) -> list[str]:
@@ -487,6 +509,36 @@ def test_settings_reset_requires_confirmation_and_restores_defaults(
     assert "settings.reset" in _audit_actions(admin_client)
 
 
+def test_settings_reset_can_target_one_group(admin_client: TestClient) -> None:
+    """设置页每个分类可以单独重置，不影响其他分组。"""
+    admin_client.put(
+        "/api/v1/admin/settings",
+        json={"values": {"protection_level": 4, "ui.findings_page_size": 20}},
+    )
+    settings = _context(admin_client).settings
+    assert settings.protection_level == 4
+
+    response = admin_client.post(
+        "/api/v1/admin/settings/reset", params={"confirm": "true", "scope": "basic"}
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["reset"] == 5  # basic 分组 5 项
+    assert settings.protection_level == 2
+    assert settings.ui.findings_page_size == 20  # 其他分组原样保留
+    audit = admin_client.get("/api/v1/admin/logs/audit").json()["items"][0]
+    assert audit["action"] == "settings.reset"
+    assert audit["target"] == "basic"
+
+
+def test_settings_reset_rejects_unknown_group(admin_client: TestClient) -> None:
+    response = admin_client.post(
+        "/api/v1/admin/settings/reset", params={"confirm": "true", "scope": "nope"}
+    )
+    assert response.status_code == 400
+
+
 # ---------------------------------------------------------------------------
 # 命中与处置
 # ---------------------------------------------------------------------------
@@ -507,7 +559,18 @@ def test_findings_listing_and_review(admin_client: TestClient) -> None:
         f"/api/v1/admin/findings/{finding_id}/review", json={"decision": "confirmed"}
     )
     assert reviewed.status_code == 200
-    assert reviewed.json()["status"] == FindingStatus.CONFIRMED.value
+    payload = reviewed.json()
+    assert payload["status"] == FindingStatus.CONFIRMED.value
+    # 「确认仿冒」现在同时生成举报留痕：默认只演练；通道未启用时
+    # 必须留下明确的降级说明，而不是静默少做一步。
+    disposition = payload["disposition"]
+    assert disposition is not None
+    if disposition["abuse"] is None:
+        # 通道未启用时至少要有中文说明，不能静默当作已留痕。
+        assert disposition["notes"]
+        assert disposition["degraded"] is True
+    else:
+        assert disposition["abuse"]["status"] == "dry_run"
 
 
 def test_findings_support_pagination_and_filters(admin_client: TestClient) -> None:
@@ -662,7 +725,7 @@ def test_findings_filter_by_page_content_availability(admin_client: TestClient) 
 
 
 def test_findings_support_field_sorting(admin_client: TestClient) -> None:
-    """风险等级按业务权重排序（critical 在最前），而不是按枚举字符串字典序。"""
+    """风险等级按业务权重排序：升序 = 低 → 高，降序 = 高 → 低。"""
     _seed_finding(admin_client, domain="low.example", score=20, risk_level=RiskLevel.LOW)
     _seed_finding(admin_client, domain="critical.example", score=95, risk_level=RiskLevel.CRITICAL)
     _seed_finding(admin_client, domain="medium.example", score=60, risk_level=RiskLevel.MEDIUM)
@@ -676,6 +739,14 @@ def test_findings_support_field_sorting(admin_client: TestClient) -> None:
         "/api/v1/admin/findings", params={"sort_by": "risk_level", "sort_order": "asc"}
     ).json()
     assert [item["risk_level"] for item in by_risk["items"]] == [
+        RiskLevel.LOW.value,
+        RiskLevel.MEDIUM.value,
+        RiskLevel.CRITICAL.value,
+    ]
+    by_risk_desc = admin_client.get(
+        "/api/v1/admin/findings", params={"sort_by": "risk_level", "sort_order": "desc"}
+    ).json()
+    assert [item["risk_level"] for item in by_risk_desc["items"]] == [
         RiskLevel.CRITICAL.value,
         RiskLevel.MEDIUM.value,
         RiskLevel.LOW.value,
@@ -696,6 +767,80 @@ def test_findings_support_field_sorting(admin_client: TestClient) -> None:
 
     invalid_order = admin_client.get("/api/v1/admin/findings", params={"sort_order": "sideways"})
     assert invalid_order.status_code == 422
+
+
+def test_findings_sort_by_last_seen_uses_full_datetime(admin_client: TestClient) -> None:
+    """「最近发现」按完整日期时间排序，不能只比较时分秒。"""
+    older_id = _seed_finding(admin_client, domain="older.example")
+    newer_id = _seed_finding(admin_client, domain="newer.example")
+    with _context(admin_client).database.session_scope() as session:
+        older = session.get(Finding, older_id)
+        newer = session.get(Finding, newer_id)
+        assert older is not None and newer is not None
+        # 时间上「更晚」但日期上「更早」，只比较时分秒会排错。
+        older.last_seen_at = datetime(2025, 12, 31, 23, 50)
+        newer.last_seen_at = datetime(2026, 1, 1, 0, 10)
+
+    desc = admin_client.get(
+        "/api/v1/admin/findings", params={"sort_by": "last_seen_at", "sort_order": "desc"}
+    ).json()
+    assert [item["domain"] for item in desc["items"]] == ["newer.example", "older.example"]
+
+    asc = admin_client.get(
+        "/api/v1/admin/findings", params={"sort_by": "last_seen_at", "sort_order": "asc"}
+    ).json()
+    assert [item["domain"] for item in asc["items"]] == ["older.example", "newer.example"]
+
+
+def test_findings_can_exclude_confirmed_status(admin_client: TestClient) -> None:
+    """主命中列表可排除已确认仿冒，确认列表则只显示这些条目。"""
+    _seed_finding(admin_client, domain="active.example")
+    confirmed_id = _seed_finding(admin_client, domain="confirmed.example")
+    admin_client.post(
+        f"/api/v1/admin/findings/{confirmed_id}/review",
+        json={"decision": "confirmed", "generate_abuse_trace": False},
+    )
+
+    active = admin_client.get(
+        "/api/v1/admin/findings", params={"exclude_status": "confirmed"}
+    ).json()
+    assert active["total"] == 1
+    assert active["items"][0]["domain"] == "active.example"
+
+    confirmed = admin_client.get("/api/v1/admin/findings", params={"status": "confirmed"}).json()
+    assert confirmed["total"] == 1
+    assert confirmed["items"][0]["domain"] == "confirmed.example"
+
+
+def test_submission_review_accepts_and_rejects(admin_client: TestClient) -> None:
+    """举报投稿支持采纳（同步确认关联命中）与排除，并各写一条审计。"""
+    finding_id = _seed_finding(admin_client, domain="reported.example")
+    accepted_id = _seed_submission(admin_client, domain="reported.example", finding_id=finding_id)
+    rejected_id = _seed_submission(admin_client, domain="noise.example")
+
+    accepted = admin_client.post(
+        f"/api/v1/admin/submissions/{accepted_id}/review", json={"decision": "accepted"}
+    )
+    assert accepted.status_code == 200
+    accepted_payload = accepted.json()
+    assert accepted_payload["status"] == SubmissionStatus.ACCEPTED.value
+    assert accepted_payload["reviewed_by"] == "local-admin"
+    assert accepted_payload["finding"]["status"] == FindingStatus.CONFIRMED.value
+
+    rejected = admin_client.post(
+        f"/api/v1/admin/submissions/{rejected_id}/review", json={"decision": "rejected"}
+    )
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == SubmissionStatus.REJECTED.value
+    assert rejected.json()["finding"] is None
+
+    invalid = admin_client.post(
+        f"/api/v1/admin/submissions/{rejected_id}/review", json={"decision": "maybe"}
+    )
+    assert invalid.status_code == 422
+
+    actions = _audit_actions(admin_client)
+    assert actions.count("submission.review") == 2
 
 
 def test_findings_export_honours_filters_and_sorting(admin_client: TestClient) -> None:

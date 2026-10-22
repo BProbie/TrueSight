@@ -20,9 +20,10 @@ from app.core.errors import InputError
 from app.core.logging import get_logger
 from app.db.base import utcnow
 from app.db.enums import FindingSource, FindingStatus, Intent, RiskLevel
-from app.db.models import Finding
+from app.db.models import DashboardEvent, Finding
 from app.db.session import Database
 from app.engine.contracts import SiteAssessment, Verdict
+from app.utils.domains import registrable_domain
 
 logger = get_logger(__name__)
 
@@ -117,6 +118,7 @@ class FindingRecorder:
                     finding.status = FindingStatus.PENDING_REVIEW
 
             session.flush()
+            sync_dashboard_event(session, finding)
             session.expunge(finding)
             return finding
 
@@ -131,6 +133,65 @@ class FindingRecorder:
             for row in rows:
                 session.expunge(row)
             return rows
+
+
+def sync_dashboard_event(session: object, finding: Finding) -> None:
+    """把命中单向投影到公网看板表（幂等）。
+
+    为什么在写入命中时同步，而不是定时重算：公网侧只能读投影表，
+    如果投影不随命中更新，看板会长期停在 0（真实用户看到的就是「没反应」）。
+    同一个 ``fingerprint`` 只保留一条投影；重扫更新分数与状态，
+    ``occurred_at`` 固定为首次发现时间，趋势才代表「发现」而不是「最近刷新」。
+    """
+    event = session.execute(  # type: ignore[attr-defined]
+        select(DashboardEvent).where(DashboardEvent.fingerprint == finding.fingerprint)
+    ).scalar_one_or_none()
+    domain = registrable_domain(finding.domain) or finding.domain
+    if event is None:
+        session.add(  # type: ignore[attr-defined]
+            DashboardEvent(
+                fingerprint=finding.fingerprint,
+                domain_masked=domain,
+                intent=finding.intent,
+                risk_level=finding.risk_level,
+                score=int(finding.score or 0),
+                status=finding.status,
+                occurred_at=finding.first_seen_at,
+                metrics={"source": finding.source.value},
+            )
+        )
+        return
+    event.domain_masked = domain
+    event.intent = finding.intent
+    event.risk_level = finding.risk_level
+    event.score = int(finding.score or 0)
+    event.status = finding.status
+    event.occurred_at = finding.first_seen_at
+    event.metrics = {"source": finding.source.value}
+
+
+def backfill_dashboard_projection(database: Database) -> int:
+    """启动时补齐历史命中的公网看板投影（幂等）。
+
+    为什么需要：投影同步是在本轮新增的；升级前已存在的命中没有对应事件，
+    公网看板会继续显示 0。这里只为缺失的 fingerprint 补一条，不重复追加，
+    也不覆盖已有事件的分数与状态（那些由后续扫描/审核实时更新）。
+    """
+    with database.session_scope() as session:
+        known = {
+            str(value)
+            for value in session.execute(
+                select(DashboardEvent.fingerprint).where(DashboardEvent.fingerprint.is_not(None))
+            ).scalars()
+        }
+        findings = list(session.execute(select(Finding)).scalars())
+        added = 0
+        for finding in findings:
+            if finding.fingerprint in known:
+                continue
+            sync_dashboard_event(session, finding)
+            added += 1
+        return added
 
 
 def verdict_to_risk_level(verdict: Verdict) -> RiskLevel:

@@ -5,9 +5,9 @@
  * 这里没有「检查更新」按钮：向第三方服务询问部署版本会外发部署信息，
  * 与本方案的隐私定位冲突；升级由部署者自行拉取代码完成（见页面底部说明）。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onActivated, ref } from 'vue';
 
-import { ApiError, api, formatBytes, type UpdatesView } from '@truesight/shared';
+import { ApiError, api, BrandLogo, formatBytes, type UpdatesView } from '@truesight/shared';
 
 import LoadingBlock from '../components/LoadingBlock.vue';
 
@@ -40,14 +40,15 @@ async function load() {
   }
 }
 
-onMounted(load);
+// KeepAlive 每次回到本页重新自检，版本与占用数字不会是旧的。
+onActivated(load);
 </script>
 
 <template>
   <section class="panel">
     <div class="page-head">
       <div>
-        <h2>版本与自检</h2>
+        <h2>检查与自检</h2>
         <p class="subtle">单机旁路部署，不联网检查更新；这里给出本地自检与升级说明。</p>
       </div>
       <div class="toolbar">
@@ -69,34 +70,44 @@ onMounted(load);
 
   <template v-if="page">
     <section class="panel">
-      <div class="grid">
-        <div class="stat">
-          <div class="value">{{ page.version }}</div>
-          <div class="label">服务端版本</div>
+      <div class="update-hero">
+        <!-- 主信息：Logo 与版本/阶段作为一个整体，先被看到。 -->
+        <div class="update-primary">
+          <BrandLogo class="update-logo" />
+          <div class="update-primary-info">
+            <div class="update-version">
+              <span class="update-value">{{ page.version }}</span>
+              <span class="update-label">服务端版本</span>
+            </div>
+            <div class="update-stage">
+              <span class="update-subvalue" :title="page.stage">{{ stageLabel }}</span>
+              <span class="update-label">发布阶段</span>
+            </div>
+          </div>
         </div>
-        <div class="stat">
-          <div class="value" :title="page.stage">{{ stageLabel }}</div>
-          <div class="label">发布阶段</div>
-        </div>
-        <div class="stat">
-          <div class="value">{{ page.mode }}</div>
-          <div class="label">运行模式</div>
-        </div>
-        <div class="stat">
-          <div class="value">{{ page.protection_level }}</div>
-          <div class="label">保护等级</div>
-        </div>
-        <div class="stat">
-          <div class="value">{{ page.evidence.files }}</div>
-          <div class="label">证据文件数</div>
-        </div>
-        <div class="stat">
-          <div class="value">{{ formatBytes(page.evidence.bytes) }}</div>
-          <div class="label">证据占用</div>
-        </div>
-        <div class="stat">
-          <div class="value">{{ page.database.settings_rows }}</div>
-          <div class="label">界面覆盖的设置项</div>
+
+        <!-- 从信息：运行模式的细分指标，放在主卡右侧。 -->
+        <div class="update-secondary">
+          <div class="stat">
+            <div class="value">{{ page.mode }}</div>
+            <div class="label">运行模式</div>
+          </div>
+          <div class="stat">
+            <div class="value">{{ page.protection_level }}</div>
+            <div class="label">保护等级</div>
+          </div>
+          <div class="stat">
+            <div class="value">{{ page.evidence.files }}</div>
+            <div class="label">证据文件数</div>
+          </div>
+          <div class="stat">
+            <div class="value">{{ formatBytes(page.evidence.bytes) }}</div>
+            <div class="label">证据占用</div>
+          </div>
+          <div class="stat">
+            <div class="value">{{ page.database.settings_rows }}</div>
+            <div class="label">界面覆盖的设置项</div>
+          </div>
         </div>
       </div>
     </section>

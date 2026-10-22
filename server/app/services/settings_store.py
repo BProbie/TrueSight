@@ -149,7 +149,10 @@ MUTABLE_SETTINGS: tuple[SettingSpec, ...] = (
         scope="basic",
         minimum=0,
         maximum=5,
-        note="决定 goto 的动作力度与投入的检测能力（0 不处理 / 2 默认性价比档 / 3 起拦截）。",
+        note=(
+            "决定 goto 的动作力度与投入的检测能力：0 不处理 / 1 仅提示可继续 / "
+            "2 明细确认（默认性价比档）/ 3 起直接拦截 / 4–5 最高强度。"
+        ),
     ),
     SettingSpec(
         key="goto.decision_timeout_ms",
@@ -650,22 +653,37 @@ class SettingsStore:
         overrides = self.overrides()
         return [self._view(spec, overrides.get(spec.key, None)) for spec, _ in pending]
 
-    def reset(self) -> list[SettingView]:
-        """把所有可调设置恢复为部署基线（启动时的 ``.env`` / 代码默认值）。
+    def reset(self, *, scope: str = "") -> tuple[list[SettingView], int]:
+        """把可调设置恢复为部署基线（启动时的 ``.env`` / 代码默认值）。
 
-        只清除 :data:`MUTABLE_SETTINGS` 里键的库内覆盖，不触碰资产、名单、
+        ``scope`` 为空时重置全部；传分组键（如 ``schedule``）时只重置该卡片，
+        这是设置页「每个分类各自重置」的后端落点。只清除
+        :data:`MUTABLE_SETTINGS` 里键的库内覆盖，不触碰资产、名单、
         模型供应商等业务数据 —— 「重置参数」不应该变成「清空业务配置」。
         未知键（历史遗留或未来版本写入）原样保留，避免误删无法识别的数据。
+
+        :raises InputError: 未知的设置分组。
         """
-        keys = [spec.key for spec in MUTABLE_SETTINGS]
+        target = (scope or "").strip()
+        if target and target not in SCOPE_LABELS:
+            raise InputError("未知的设置分组", detail={"scope": target})
+        specs = [spec for spec in MUTABLE_SETTINGS if not target or spec.scope == target]
+        keys = [spec.key for spec in specs]
         with self._database.session_scope() as session:
             session.execute(delete(SettingRecord).where(SettingRecord.key.in_(keys)))
 
-        for spec in MUTABLE_SETTINGS:
+        for spec in specs:
             self._write_back(spec, spec.read(self._defaults))
 
-        log_event(logger, logging.WARNING, "全部可调设置已恢复默认", count=len(keys))
-        return self.current()
+        log_event(
+            logger,
+            logging.WARNING,
+            "可调设置已恢复默认",
+            scope=target or "all",
+            count=len(keys),
+        )
+        # 返回「当前全部视图」与「本次实际重置条数」：分组重置时两者不同。
+        return self.current(), len(keys)
 
     def load(self) -> list[str]:
         """把库内覆盖值应用到进程设置（启动期调用）。

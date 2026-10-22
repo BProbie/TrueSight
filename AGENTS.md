@@ -110,7 +110,7 @@ npm run dev:admin      # 开发服务 5174（/api 代理到 8000）
 | 给 `*.ps1` 去掉 UTF-8 BOM | Windows PowerShell 5.1 会按 ANSI 解码中文，直接语法错 |
 | 给 `*.json` 加 UTF-8 BOM | `vite build` 会报 `Unexpected token '' is not valid JSON` |
 | 在 `session_scope` 里抛业务错误后自行包装 | 该上下文原样抛出 `TrueSightError`；包装会丢掉 409/404 语义 |
-| 大改后不跑 `verify.ps1` 就宣称完成 | 门禁包含 1093 项测试 + 静态检查 + 前端构建 |
+| 大改后不跑 `verify.ps1` 就宣称完成 | 门禁包含 1100 项测试 + 静态检查 + 前端构建 |
 
 ## 八、完成标准（代理自检清单）
 

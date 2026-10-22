@@ -345,12 +345,14 @@ def test_reset_restores_the_deployment_baseline(database: Database) -> None:
     with database.session_scope() as session:
         session.add(SettingRecord(key="not.whitelisted", value=1, scope="basic"))
 
-    views = store.reset()
+    # 返回值改为 (视图, 实际重置项数)，供接口回报分组重置的真实条数。
+    views, reset_count = store.reset()
 
     assert settings.protection_level == 4  # 回到部署基线，而不是代码默认的 2
     assert settings.schedule.forensics_minutes == 60
     assert settings.features.goto_enabled is True
     assert all(view.source == "default" for view in views)
+    assert reset_count == len(views)
     # 白名单键的覆盖被删除；未知键原样保留，避免误删无法识别的数据
     assert {row.key for row in _setting_rows(database)} == {"not.whitelisted"}
     assert store.overrides() == {}

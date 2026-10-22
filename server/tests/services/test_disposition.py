@@ -480,6 +480,8 @@ async def test_abuse_failure_is_reported_without_raising(
     outcome = await service.process(finding.id, submit_abuse=True)
 
     assert outcome.abuse is None
+    assert "abuse" in outcome.skipped
+    assert outcome.degraded is True
     assert NOTES["abuse_failed"] in outcome.notes
     assert _finding(database).status is FindingStatus.PENDING_REVIEW
 

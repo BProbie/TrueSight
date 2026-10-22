@@ -7,7 +7,7 @@
  * * 资产也可以只「停用」，保留在册以便随时恢复；
  * * 任何改动立即生效（后端会主动失效名单快照缓存），无需重启。
  */
-import { onMounted, ref } from 'vue';
+import { onActivated, ref } from 'vue';
 
 import {
   ApiError,
@@ -245,7 +245,8 @@ async function removeEntry(entry: ListEntryView) {
   }
 }
 
-onMounted(load);
+// KeepAlive 每次回到本页刷新名单；表单草稿与行内编辑状态保持不变。
+onActivated(load);
 </script>
 
 <template>

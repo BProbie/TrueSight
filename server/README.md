@@ -47,7 +47,7 @@ app/
 ├── services/      # 业务服务（名单、判定、举报、处置、取证、后台）
 ├── web.py         # 前端静态产物挂载（单进程部署用）
 └── utils/         # 无状态工具（URL 规范化、SSRF 判定、熵计算）
-tests/             # 与 app 结构镜像的测试（1093 项）
+tests/             # 与 app 结构镜像的测试（1100 项）
 ```
 
 ## 前端（可选）
@@ -81,7 +81,7 @@ npm run build          # 产出 apps/*/dist
 | `GET /api/v1/goto` | 全部 | 出站跳转安全中转（默认 302，`?format=json` 返回判定） |
 | `GET/POST /api/v1/report` | 全部 | 人工举报受理 |
 | `GET /api/v1/dashboard` | 全部 | 脱敏态势数据（只读投影表） |
-| `GET/POST /api/v1/admin/*` | 仅 local | 管理后台八页（首页/服务/模型/名单/设置/日志/存储/更新） |
+| `GET/POST /api/v1/admin/*` | 仅 local | 管理后台八页（首页/名单/模型/服务/日志/设置/存储/检查） |
 | `GET /healthz` | 全部 | 健康检查 |
 
 管理后台接口在 `public` 模式下**连路由都不挂载**（404），而不是靠开关遮挡。

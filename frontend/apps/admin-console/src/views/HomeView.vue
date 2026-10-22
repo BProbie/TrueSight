@@ -3,11 +3,12 @@
 import { computed } from 'vue';
 
 import {
+  DonutChart,
+  FINDING_STATUS_LABELS,
   formatBytes,
   formatTime,
-  intentLabel,
-  riskLabel,
-  statusLabel,
+  INTENT_LABELS,
+  RISK_LABELS,
   type HomeOverview,
 } from '@truesight/shared';
 
@@ -18,7 +19,61 @@ defineEmits<{ refresh: [] }>();
 
 const counts = computed(() => props.overview?.counts ?? {});
 const total = computed(() => counts.value.findings ?? 0);
-const maxRisk = computed(() => Math.max(1, ...Object.values(props.overview?.by_risk ?? {})));
+
+/** 分布图的固定顺序：严重 → 轻微，避免每次刷新图例跳来跳去。 */
+const RISK_ORDER = ['critical', 'high', 'medium', 'low', 'unknown'];
+const STATUS_ORDER = ['new', 'pending_review', 'confirmed', 'reported', 'resolved', 'dismissed'];
+const INTENT_ORDER = ['phishing', 'investment_fraud', 'brand_infringement', 'unknown'];
+
+const RISK_COLORS: Record<string, string> = {
+  critical: 'var(--danger)',
+  high: 'var(--risk-high)',
+  medium: 'var(--warning)',
+  low: 'var(--ok)',
+  unknown: 'var(--muted)',
+};
+const STATUS_COLORS: Record<string, string> = {
+  new: 'var(--accent)',
+  pending_review: 'var(--warning)',
+  confirmed: 'var(--danger)',
+  reported: 'var(--risk-high)',
+  resolved: 'var(--ok)',
+  dismissed: 'var(--muted)',
+};
+const INTENT_COLORS: Record<string, string> = {
+  phishing: 'var(--danger)',
+  investment_fraud: 'var(--risk-high)',
+  brand_infringement: 'var(--warning)',
+  unknown: 'var(--muted)',
+};
+
+function segmentsOf(
+  source: Record<string, number> | undefined,
+  order: readonly string[],
+  labels: Record<string, string>,
+  colors: Record<string, string>,
+) {
+  const data = source ?? {};
+  const keys = [
+    ...order.filter((key) => key in data),
+    ...Object.keys(data).filter((key) => !order.includes(key)),
+  ];
+  return keys.map((key) => ({
+    label: labels[key] ?? key,
+    value: Number(data[key] ?? 0),
+    color: colors[key] ?? 'var(--muted)',
+  }));
+}
+
+const riskSegments = computed(() =>
+  segmentsOf(props.overview?.by_risk, RISK_ORDER, RISK_LABELS, RISK_COLORS),
+);
+const statusSegments = computed(() =>
+  segmentsOf(props.overview?.by_status, STATUS_ORDER, FINDING_STATUS_LABELS, STATUS_COLORS),
+);
+const intentSegments = computed(() =>
+  segmentsOf(props.overview?.by_intent, INTENT_ORDER, INTENT_LABELS, INTENT_COLORS),
+);
 </script>
 
 <template>
@@ -102,42 +157,31 @@ const maxRisk = computed(() => Math.max(1, ...Object.values(props.overview?.by_r
 
     <section class="panel">
       <h2>风险等级分布</h2>
-      <div class="bars">
-        <div v-for="(count, key) in overview.by_risk" :key="key" class="bar">
-          <span>{{ riskLabel(String(key)) }}</span>
-          <div class="track">
-            <div class="fill" :style="{ width: `${(count / maxRisk) * 100}%` }" />
-          </div>
-          <span class="muted">{{ count }}</span>
-        </div>
-        <p v-if="Object.keys(overview.by_risk).length === 0" class="muted">暂无命中记录。</p>
+      <div class="chart-card">
+        <DonutChart :segments="riskSegments" center-label="命中记录" />
       </div>
     </section>
 
     <section class="panel">
       <h2>处置状态 / 意图分布</h2>
-      <div class="row" style="align-items: flex-start">
-        <div style="flex: 1 1 260px">
+      <div class="chart-row">
+        <div class="chart-card">
           <h3>处置状态</h3>
-          <table>
-            <tbody>
-              <tr v-for="(count, key) in overview.by_status" :key="key">
-                <td>{{ statusLabel(String(key)) }}</td>
-                <td>{{ count }}</td>
-              </tr>
-            </tbody>
-          </table>
+          <DonutChart
+            :segments="statusSegments"
+            center-label="命中记录"
+            :size="148"
+            :thickness="16"
+          />
         </div>
-        <div style="flex: 1 1 260px">
+        <div class="chart-card">
           <h3>仿冒意图</h3>
-          <table>
-            <tbody>
-              <tr v-for="(count, key) in overview.by_intent" :key="key">
-                <td>{{ intentLabel(String(key)) }}</td>
-                <td>{{ count }}</td>
-              </tr>
-            </tbody>
-          </table>
+          <DonutChart
+            :segments="intentSegments"
+            center-label="命中记录"
+            :size="148"
+            :thickness="16"
+          />
         </div>
       </div>
     </section>

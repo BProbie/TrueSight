@@ -9,7 +9,7 @@
  * * 按 `scope_label` 分成双列卡片，几十个参数不再平铺成一长条；
  * * 构造期固定的参数标注「重启后生效」，不假装改完立刻有效。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 
 import { ApiError, api, type SettingView } from '@truesight/shared';
 
@@ -26,7 +26,37 @@ const drafts = ref<Record<string, unknown>>({});
 const error = ref('');
 const notice = ref('');
 const loading = ref(false);
-const busy = ref(false);
+/** 正在保存/重置的分组键；空串表示空闲。 */
+const busyScope = ref('');
+const busy = computed(() => busyScope.value !== '');
+
+/** 操作反馈：按钮旁与顶部提示都在几秒后自动消失，避免成功文案常驻。 */
+const savedScope = ref('');
+let savedTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+let noticeTimer: ReturnType<typeof globalThis.setTimeout> | undefined;
+
+function flashNotice(text: string) {
+  notice.value = text;
+  if (noticeTimer) globalThis.clearTimeout(noticeTimer);
+  noticeTimer = globalThis.setTimeout(() => {
+    notice.value = '';
+    noticeTimer = undefined;
+  }, 4000);
+}
+
+function flashSaved(scope: string) {
+  savedScope.value = scope;
+  if (savedTimer) globalThis.clearTimeout(savedTimer);
+  savedTimer = globalThis.setTimeout(() => {
+    savedScope.value = '';
+    savedTimer = undefined;
+  }, 3000);
+}
+
+onUnmounted(() => {
+  if (savedTimer) globalThis.clearTimeout(savedTimer);
+  if (noticeTimer) globalThis.clearTimeout(noticeTimer);
+});
 
 /** 按后端给出的顺序分组（后端顺序已是「基础 → 服务 → 抓取 → 周期 → 反滥用 → 举报与验证」）。 */
 const groups = computed<SettingGroup[]>(() => {
@@ -62,36 +92,43 @@ async function load() {
   }
 }
 
-async function save() {
-  busy.value = true;
+/** 只保存当前分类：后端按分组对子集做校验与落库，不影响其他卡片。 */
+async function saveGroup(group: SettingGroup) {
+  busyScope.value = group.scope;
   error.value = '';
   notice.value = '';
   try {
-    const page = await api.put<{ items: SettingView[] }>('/admin/settings', {
-      values: drafts.value,
-    });
-    items.value = page.items;
-    notice.value = '设置已保存并生效（标注「重启后生效」的项需重启服务）';
+    const values = Object.fromEntries(
+      group.items.map((item) => [item.key, drafts.value[item.key]]),
+    );
+    await api.put<{ items: SettingView[] }>('/admin/settings', { values });
+    const needsRestart = group.items.some((item) => item.restart_required);
+    flashNotice(
+      `「${group.label}」已保存并生效${
+        needsRestart ? '（标注「重启后生效」的项需重启服务）' : ''
+      }`,
+    );
+    flashSaved(group.scope);
   } catch (caught) {
-    error.value = caught instanceof ApiError ? caught.message : '保存失败（整批已回滚）';
+    error.value = caught instanceof ApiError ? caught.message : '保存失败（本组改动已回滚）';
   } finally {
-    busy.value = false;
+    busyScope.value = '';
     await load();
   }
 }
 
-/** 恢复全部可调设置：只清参数覆盖，不碰资产 / 名单 / 供应商 / 日志。 */
-async function resetAll() {
+/** 只重置当前分类：后端按 `scope` 清除该组覆盖值，不碰其他分组与业务数据。 */
+async function resetGroup(group: SettingGroup) {
   if (
     !globalThis.confirm(
-      '确认把所有可调设置恢复为部署默认值？\n\n' +
-        '这会清除界面上的全部覆盖项，并按默认值启停周期任务。\n' +
+      `确认把「${group.label}」恢复为部署默认值？\n\n` +
+        '只清除这一组参数的界面覆盖，不影响其他分类。\n' +
         '资产、名单、模型供应商与日志不会被删除。',
     )
   ) {
     return;
   }
-  busy.value = true;
+  busyScope.value = group.scope;
   error.value = '';
   notice.value = '';
   try {
@@ -100,14 +137,12 @@ async function resetAll() {
       total: number;
       reset: number;
       scheduler_note: string;
-    }>('/admin/settings/reset?confirm=true');
-    items.value = page.items;
-    drafts.value = Object.fromEntries(page.items.map((item) => [item.key, item.value]));
-    notice.value = `已恢复默认：${page.reset} 项。${page.scheduler_note}`;
+    }>(`/admin/settings/reset?confirm=true&scope=${encodeURIComponent(group.scope)}`);
+    flashNotice(`已把「${group.label}」恢复为默认值：${page.reset} 项。${page.scheduler_note}`);
   } catch (caught) {
     error.value = caught instanceof ApiError ? caught.message : '重置失败';
   } finally {
-    busy.value = false;
+    busyScope.value = '';
     await load();
   }
 }
@@ -130,42 +165,14 @@ onMounted(load);
       </div>
       <div class="toolbar">
         <span v-if="loading && items.length > 0" class="badge muted">刷新中…</span>
-        <button
-          class="ghost"
-          :class="{ loading }"
-          type="button"
-          :disabled="loading || busy"
-          @click="load"
-        >
-          重新读取
-        </button>
-        <button
-          class="ghost danger"
-          :class="{ loading: busy }"
-          type="button"
-          :disabled="busy"
-          @click="resetAll"
-        >
-          恢复默认
-        </button>
-        <button
-          class="primary"
-          :class="{ loading: busy }"
-          type="button"
-          :disabled="busy"
-          @click="save"
-        >
-          保存全部
-        </button>
       </div>
     </div>
     <p v-if="error" class="bad">{{ error }}</p>
     <p v-if="notice" class="ok">{{ notice }}</p>
     <p class="notice">
-      保存采用「先全量校验、再统一落库」：任何一项不合法都整批拒绝，
-      不会出现一半改了、一半没改的中间状态。周期任务的间隔与上限保存后，
-      调度器会立即按新值重建任务。「恢复默认」只清除参数覆盖，不删除资产、
-      名单、模型供应商与日志。
+      每个分类卡片有独立的「保存本组 / 重置本组」：保存先校验本组全部字段，任何一项不合法
+      都整组拒绝，不会出现一半改了、一半没改；重置只清除本组参数覆盖，不影响其他分类，
+      也不删除资产、名单、模型供应商与日志。周期任务间隔与开关保存/重置后立即生效。
     </p>
     <LoadingBlock v-if="items.length === 0 && loading" text="正在加载可调设置…" />
   </section>
@@ -221,6 +228,34 @@ onMounted(load);
             </div>
           </div>
         </div>
+      </div>
+
+      <div class="form-actions">
+        <span
+          v-if="savedScope === group.scope"
+          class="ok saved-flash"
+          role="status"
+        >
+          已保存
+        </span>
+        <button
+          class="ghost small danger"
+          :class="{ loading: busyScope === group.scope }"
+          type="button"
+          :disabled="busy"
+          @click="resetGroup(group)"
+        >
+          重置本组
+        </button>
+        <button
+          class="primary small"
+          :class="{ loading: busyScope === group.scope }"
+          type="button"
+          :disabled="busy"
+          @click="saveGroup(group)"
+        >
+          保存本组
+        </button>
       </div>
     </section>
   </div>

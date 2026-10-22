@@ -31,6 +31,7 @@ from app.core.config import Settings, get_settings
 from app.core.errors import RateLimitedError, TrueSightError
 from app.core.logging import configure_logging, get_logger
 from app.schemas.common import HealthResponse
+from app.services.findings import backfill_dashboard_projection
 from app.web import mount_frontends
 
 logger = get_logger(__name__)
@@ -72,6 +73,10 @@ def create_app(settings: Settings | None = None, *, context: AppContext | None =
         if effective_settings.is_local:
             # 单机部署场景下自动建表；生产环境应改用 `alembic upgrade head`。
             effective_context.database.create_all()
+            # 升级前已有的命中没有公网看板投影；启动时幂等补齐，避免看板长期为 0。
+            backfilled = backfill_dashboard_projection(effective_context.database)
+            if backfilled:
+                logger.info("已补齐公网看板投影", extra={"rows": backfilled})
             # 数据目录（证据 / 日志 / 运行时）由启动流程确保存在，避免各模块各自兜底。
             effective_settings.ensure_data_dirs()
             # 建表之后才能读到库里的覆盖设置与模型供应商，因此这两步必须放在这里：

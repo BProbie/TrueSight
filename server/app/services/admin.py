@@ -64,6 +64,7 @@ from app.db.enums import (
 from app.db.models import (
     AbuseReportRecord,
     AuditLogRecord,
+    DashboardEvent,
     Finding,
     FindingEvidence,
     ListEntry,
@@ -87,7 +88,7 @@ from app.llm.assembly import (
 from app.scheduler.service import SchedulerService
 from app.services.abuse import AbuseService
 from app.services.disposition import DispositionService
-from app.services.findings import FindingRecorder
+from app.services.findings import FindingRecorder, sync_dashboard_event
 from app.services.lists import ListRepository
 from app.services.log_export import (
     DEFAULT_EXPORT_ROWS,
@@ -122,6 +123,7 @@ ACTION_FINDING_REVIEW = "finding.review"
 ACTION_FINDING_DISPOSE = "finding.dispose"
 ACTION_FINDING_CLEAR = "finding.clear"
 ACTION_ABUSE_CONFIRM = "abuse.confirm"
+ACTION_SUBMISSION_REVIEW = "submission.review"
 ACTION_TASK_RUN = "task.run"
 ACTION_STORAGE_OPEN = "storage.open"
 ACTION_STORAGE_CLEAN = "storage.clean"
@@ -149,13 +151,14 @@ DEFAULT_LIMIT = 50
 FINDING_SORT_FIELDS: frozenset[str] = frozenset(
     {"last_seen_at", "first_seen_at", "score", "risk_level", "domain"}
 )
-#: 风险等级的业务排序权重（数字越小越危险），用于按等级升序排列。
+#: 风险等级的业务排序权重（数字越大越危险）：升序 = 从「未判定」到「严重」，
+#: 降序 = 严重优先。不能用字符串字典序（``high`` 会排在 ``critical`` 前面）。
 RISK_SORT_ORDER = {
-    RiskLevel.CRITICAL: 0,
-    RiskLevel.HIGH: 1,
+    RiskLevel.UNKNOWN: 0,
+    RiskLevel.LOW: 1,
     RiskLevel.MEDIUM: 2,
-    RiskLevel.LOW: 3,
-    RiskLevel.UNKNOWN: 4,
+    RiskLevel.HIGH: 3,
+    RiskLevel.CRITICAL: 4,
 }
 MAX_LIMIT = 500
 
@@ -897,16 +900,23 @@ class AdminService:
             payload.append({"key": "schedule.note", "label": "调度器", "value": scheduler_note})
         return payload
 
-    def reset_settings(self, *, client_key: str = "", actor: str = "local-admin") -> dict[str, Any]:
-        """把所有可调设置恢复为部署基线（清除界面上的全部覆盖）。
+    def reset_settings(
+        self, *, scope: str = "", client_key: str = "", actor: str = "local-admin"
+    ) -> dict[str, Any]:
+        """把可调设置恢复为部署基线（可只重置一个分组）。
 
         只重置 :data:`~app.services.settings_store.MUTABLE_SETTINGS` 里的参数，
-        **不触碰资产、名单、模型供应商、日志等业务数据**。周期任务会按恢复后的
+        **不触碰资产、名单、模型供应商、日志等业务数据**。重置
+        ``service`` / ``schedule`` 或全部时，周期任务会按恢复后的
         ``schedule.enabled`` 联动启停，避免「设置显示已关闭、调度器却还在跑」。
+
+        :raises InputError: 未知的设置分组。
         """
-        views = self._store.reset()
+        target = (scope or "").strip()
+        views, reset_count = self._store.reset(scope=target)
         scheduler_note = ""
-        if self._scheduler is not None:
+        scheduler_affected = not target or target in {"service", "schedule"}
+        if self._scheduler is not None and scheduler_affected:
             if bool(self._settings.schedule.enabled):
                 scheduler_note = self._toggle_scheduler(True)
                 if getattr(self._scheduler, "running", False):
@@ -917,23 +927,24 @@ class AdminService:
 
         self._audit(
             ACTION_SETTINGS_RESET,
-            target="all",
-            detail={"count": len(views), "scheduler": scheduler_note},
+            target=target or "all",
+            detail={"scope": target or "all", "count": reset_count, "scheduler": scheduler_note},
             client_key=client_key,
             actor=actor,
         )
         log_event(
             logger,
             logging.WARNING,
-            "全部可调设置已重置",
-            count=len(views),
+            "可调设置已重置",
+            scope=target or "all",
+            count=reset_count,
             actor=actor,
             scheduler=scheduler_note,
         )
         return {
             "items": [view.as_dict() for view in views],
             "total": len(views),
-            "reset": len(views),
+            "reset": reset_count,
             "scheduler_note": scheduler_note,
         }
 
@@ -985,6 +996,7 @@ class AdminService:
         sort_by: str = "last_seen_at",
         sort_order: str = "desc",
         ids: Sequence[int] | None = None,
+        exclude_status: FindingStatus | None = None,
     ) -> dict[str, Any]:
         """命中记录分页查询（返回 ``items`` 与**过滤后的总数**）。
 
@@ -993,6 +1005,8 @@ class AdminService:
         :param sort_by: 排序字段，取值见 :data:`FINDING_SORT_FIELDS`。
         :param sort_order: ``asc`` / ``desc``，非法值按 ``desc`` 处理。
         :param ids: 只查询这些命中 id（「立即执行任务」展示本轮成果时使用）。
+        :param exclude_status: 排除某个处置状态；主列表用它把「已确认仿冒」移出，
+            避免同一条记录同时出现在命中列表与确认列表。
         """
         conditions = _finding_conditions(
             status=status,
@@ -1002,6 +1016,7 @@ class AdminService:
             window_days=window_days,
             accessible=accessible,
             ids=ids,
+            exclude_status=exclude_status,
         )
         size = _clamp(limit)
         start = max(0, offset)
@@ -1034,6 +1049,7 @@ class AdminService:
         accessible: bool | None = None,
         sort_by: str = "last_seen_at",
         sort_order: str = "desc",
+        exclude_status: FindingStatus | None = None,
         client_key: str = "",
         actor: str = "local-admin",
     ) -> dict[str, Any]:
@@ -1048,6 +1064,7 @@ class AdminService:
             keyword=keyword,
             window_days=window_days,
             accessible=accessible,
+            exclude_status=exclude_status,
         )
         order_by = _finding_order_by(sort_by=sort_by, sort_order=sort_order)
         with self._database.session_scope() as session:
@@ -1126,6 +1143,8 @@ class AdminService:
             )
             session.execute(delete(FindingEvidence))
             session.execute(delete(Finding))
+            # 投影表是命中的单向镜像：命中清空后公网看板也不应继续显示旧数据。
+            session.execute(delete(DashboardEvent))
 
         removed = 0
         failed = 0
@@ -1221,6 +1240,7 @@ class AdminService:
             finding.reviewed_at = utcnow()
             finding.reviewed_by = actor
             session.flush()
+            sync_dashboard_event(session, finding)
             view = _finding_view(finding, with_report=False)
 
         self._audit(
@@ -1231,6 +1251,50 @@ class AdminService:
             actor=actor,
         )
         return view
+
+    async def confirm_finding(
+        self,
+        finding_id: int,
+        *,
+        generate_abuse_trace: bool = True,
+        actor: str = "local-admin",
+        client_key: str = "",
+    ) -> dict[str, Any]:
+        """确认仿冒，并默认同步生成一条举报留痕。
+
+        为什么合并：原界面把「处置」和「生成举报留痕」做成一个按钮，
+        用户既分不清两步各自的含义，也容易忘记留痕。现在「确认仿冒」=
+        人工定性 + 留档，「处置」只负责取证与报告。
+
+        处置能力未装配时，确认本身仍然成功，留痕以 ``skipped`` 明确降级，
+        不会静默少做一步。
+        """
+        view = self.review_finding(
+            finding_id, decision="confirmed", actor=actor, client_key=client_key
+        )
+        disposition: dict[str, Any] | None = None
+        if generate_abuse_trace:
+            if self._disposition is None:
+                disposition = {
+                    "finding_id": finding_id,
+                    "degraded": True,
+                    "skipped": ["abuse"],
+                    "notes": ["本部署未装配命中处置能力，未生成举报留痕。"],
+                    "report": None,
+                    "evidence": None,
+                    "abuse": None,
+                }
+            else:
+                disposition = await self.dispose_finding(
+                    finding_id,
+                    collect_evidence=False,
+                    create_report=False,
+                    submit_abuse=True,
+                    confirm_abuse=False,
+                    actor=actor,
+                    client_key=client_key,
+                )
+        return {**view, "disposition": disposition}
 
     async def dispose_finding(
         self,
@@ -1285,6 +1349,92 @@ class AdminService:
             actor=actor,
         )
         return outcome.as_dict()
+
+    async def review_submission(
+        self,
+        submission_id: int,
+        *,
+        decision: str,
+        actor: str = "local-admin",
+        client_key: str = "",
+    ) -> dict[str, Any]:
+        """人工审核举报投稿：``accepted`` 确认仿冒，``rejected`` 排除。
+
+        采纳投稿时，如果投稿已经关联命中记录，则同步把该命中标记为
+        「已确认仿冒」，让确认列表与命中列表保持一致；没有关联命中时
+        只更新投稿状态，不凭空造一条命中（避免没有证据的定性）。
+
+        :raises InputError: 未知的审核结论。
+        :raises NotFoundError: 投稿不存在。
+        """
+        mapping = {
+            "accepted": SubmissionStatus.ACCEPTED,
+            "rejected": SubmissionStatus.REJECTED,
+        }
+        target_status = mapping.get((decision or "").strip().lower())
+        if target_status is None:
+            raise InputError("投稿审核结论只能是 accepted 或 rejected")
+
+        reviewed_at = utcnow()
+        with self._database.session_scope() as session:
+            submission = session.get(ReportSubmission, submission_id)
+            if submission is None:
+                raise NotFoundError("举报投稿不存在", detail={"submission_id": submission_id})
+            submission.status = target_status
+            submission.reviewed_at = reviewed_at
+            submission.reviewed_by = actor
+            finding_view: dict[str, Any] | None = None
+            if target_status is SubmissionStatus.ACCEPTED and submission.finding_id is not None:
+                finding = session.get(Finding, submission.finding_id)
+                if finding is not None:
+                    finding.status = FindingStatus.CONFIRMED
+                    finding.reviewed_at = reviewed_at
+                    finding.reviewed_by = actor
+                    session.flush()
+                    sync_dashboard_event(session, finding)
+                    finding_view = _finding_view(finding, with_report=False)
+            session.flush()
+            view = _submission_view(submission)
+        view["finding"] = finding_view
+
+        # 采纳并关联命中时，与「确认仿冒」保持一致：顺手生成举报留痕。
+        disposition: dict[str, Any] | None = None
+        if target_status is SubmissionStatus.ACCEPTED and finding_view is not None:
+            if self._disposition is None:
+                disposition = {
+                    "finding_id": finding_view["id"],
+                    "degraded": True,
+                    "skipped": ["abuse"],
+                    "notes": ["本部署未装配命中处置能力，未生成举报留痕。"],
+                    "report": None,
+                    "evidence": None,
+                    "abuse": None,
+                }
+            else:
+                disposition = await self.dispose_finding(
+                    finding_view["id"],
+                    collect_evidence=False,
+                    create_report=False,
+                    submit_abuse=True,
+                    # 仍只生成演练留痕：真正对外发送需要单独确认留痕。
+                    confirm_abuse=False,
+                    actor=actor,
+                    client_key=client_key,
+                )
+        view["disposition"] = disposition
+
+        self._audit(
+            ACTION_SUBMISSION_REVIEW,
+            target=str(submission_id),
+            detail={
+                "decision": target_status.value,
+                "finding_id": view["finding_id"],
+                "finding_confirmed": finding_view is not None,
+            },
+            client_key=client_key,
+            actor=actor,
+        )
+        return view
 
     # -- 日志 -------------------------------------------------------------
 
@@ -1849,6 +1999,7 @@ def _submission_view(record: ReportSubmission) -> dict[str, Any]:
         "auto_verdict": dict(record.auto_verdict or {}),
         "created_at": record.created_at.isoformat() + "Z",
         "reviewed_at": record.reviewed_at.isoformat() + "Z" if record.reviewed_at else None,
+        "reviewed_by": record.reviewed_by,
         # 隐私：举报人标识只以哈希前缀形式展示
         "submitter_hash_prefix": (record.submitter_hash or "")[:12],
     }
@@ -1978,6 +2129,7 @@ def _finding_conditions(
     window_days: int | None = None,
     accessible: bool | None = None,
     ids: Sequence[int] | None = None,
+    exclude_status: FindingStatus | None = None,
 ) -> list[Any]:
     """命中列表的过滤条件（列表 / 分页 / 导出共用同一套语义）。"""
     conditions: list[Any] = []
@@ -1986,6 +2138,8 @@ def _finding_conditions(
         conditions.append(Finding.id.in_(list(ids)))
     if status is not None:
         conditions.append(Finding.status == status)
+    if exclude_status is not None:
+        conditions.append(Finding.status != exclude_status)
     if risk_level is not None:
         conditions.append(Finding.risk_level == risk_level)
     if source is not None:
@@ -2239,6 +2393,7 @@ __all__ = [
     "ACTION_SETTINGS_UPDATE",
     "ACTION_STORAGE_CLEAN",
     "ACTION_STORAGE_OPEN",
+    "ACTION_SUBMISSION_REVIEW",
     "ACTION_TASK_RUN",
     "STORAGE_CLEANABLE",
     "STORAGE_TARGETS",

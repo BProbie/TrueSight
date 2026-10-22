@@ -21,7 +21,11 @@ from fastapi import APIRouter, Query, Response
 from app.api.deps import AdminServiceDep, ClientKeyDep
 from app.core.errors import InputError
 from app.db.enums import FindingSource, FindingStatus, RiskLevel
-from app.schemas.admin import DispositionRequest, FindingReviewRequest
+from app.schemas.admin import (
+    DispositionRequest,
+    FindingReviewRequest,
+    SubmissionReviewRequest,
+)
 from app.services.log_export import DEFAULT_EXPORT_ROWS, MAX_EXPORT_ROWS
 
 router = APIRouter(tags=["admin"])
@@ -157,6 +161,9 @@ async def findings(
     ids: Annotated[
         str, Query(description="只查询这些命中 id（逗号分隔，用于展示单次任务成果）")
     ] = "",
+    exclude_status: Annotated[
+        FindingStatus | None, Query(description="排除某个处置状态（主列表排除已确认）")
+    ] = None,
 ) -> dict[str, object]:
     """返回命中记录（不含报告正文），``total`` 为过滤后的总数。"""
     page = admin.findings_page(
@@ -171,6 +178,7 @@ async def findings(
         sort_by=sort_by,
         sort_order=sort_order,
         ids=_parse_ids(ids),
+        exclude_status=exclude_status,
     )
     return {
         "items": page["items"],
@@ -203,6 +211,9 @@ async def export_findings(
     sort_order: Annotated[
         str, Query(pattern="^(asc|desc)$", description="asc 升序 / desc 降序")
     ] = ("desc"),
+    exclude_status: Annotated[
+        FindingStatus | None, Query(description="排除某个处置状态（与列表保持一致）")
+    ] = None,
 ) -> Response:
     """按当前筛选条件导出命中记录（不含报告正文与证据正文）。"""
     outcome = admin.export_findings(
@@ -216,6 +227,7 @@ async def export_findings(
         accessible=accessible,
         sort_by=sort_by,
         sort_order=sort_order,
+        exclude_status=exclude_status,
         client_key=client_key,
     )
     headers = {
@@ -254,7 +266,17 @@ async def review_finding(
     admin: AdminServiceDep,
     client_key: ClientKeyDep,
 ) -> dict[str, object]:
-    """确认仿冒或排除误报。"""
+    """确认仿冒或排除误报。
+
+    确认仿冒默认同步生成一条举报留痕（演练通道），响应里 ``disposition``
+    会如实给出取证 / 报告 / 留痕的降级情况；排除只更新状态。
+    """
+    if payload.decision == "confirmed":
+        return await admin.confirm_finding(
+            finding_id,
+            generate_abuse_trace=payload.generate_abuse_trace,
+            client_key=client_key,
+        )
     return admin.review_finding(finding_id, decision=payload.decision, client_key=client_key)
 
 
@@ -295,3 +317,23 @@ async def confirm_abuse(
 ) -> dict[str, object]:
     """确认后改用真实通道补发（未配置真实通道时仍按演练处理）。"""
     return await admin.confirm_abuse(record_id, client_key=client_key)
+
+
+@router.post(
+    "/api/v1/admin/submissions/{submission_id}/review",
+    summary="人工审核举报投稿（采纳 / 排除）",
+)
+async def review_submission(
+    submission_id: int,
+    payload: SubmissionReviewRequest,
+    admin: AdminServiceDep,
+    client_key: ClientKeyDep,
+) -> dict[str, object]:
+    """采纳投稿（确认仿冒）或排除。
+
+    采纳时若投稿已关联命中记录，该命中同步转为「已确认仿冒」，
+    随后会出现在日志页的「确认仿冒」视图，并从主命中列表与本轮任务成果中移出。
+    """
+    return await admin.review_submission(
+        submission_id, decision=payload.decision, client_key=client_key
+    )

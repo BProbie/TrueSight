@@ -218,12 +218,13 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 | --- | --- | --- |
 | GET | `/api/v1/admin/logs/{kind}` | `kind` ∈ `tasks / audit / abuse / submissions`；支持 `limit/offset` 分页与 `status/action/channel/keyword/days` 过滤；`total` 为过滤后总数 |
 | GET | `/api/v1/admin/logs/{kind}/export` | 导出日志：`format=csv｜json`（默认 csv）、`limit` ≤ 10000（默认 1000），并支持与查询相同的 `status/action/channel/keyword/days` 过滤。响应为附件下载 |
-| GET | `/api/v1/admin/findings` | 命中列表：`limit/offset/status/risk_level/source/accessible/keyword/days/sort_by/sort_order/ids`；`accessible` ∈ `true｜false`（`null` 表示未尝试抓取），`sort_by` ∈ `last_seen_at / first_seen_at / score / risk_level / domain`，`sort_order` ∈ `asc｜desc`；`ids` 为逗号分隔的命中 id（展示单次任务成果）；**不含报告正文**，`total` 为过滤后总数 |
-| GET | `/api/v1/admin/findings/export` | 导出命中记录：`format=csv｜json`、`limit` ≤ 10000，支持相同的筛选与排序参数 |
+| GET | `/api/v1/admin/findings` | 命中列表：`limit/offset/status/risk_level/source/accessible/keyword/days/sort_by/sort_order/ids/exclude_status`；`accessible` ∈ `true｜false`（`null` 表示未尝试抓取），`sort_by` ∈ `last_seen_at / first_seen_at / score / risk_level / domain`，`sort_order` ∈ `asc｜desc`（风险等级升序 = 低→高，降序 = 高→低）；`ids` 为逗号分隔的命中 id（展示单次任务成果）；`exclude_status=confirmed` 把已确认仿冒从主列表移出（「确认仿冒」视图改用 `status=confirmed`）；**不含报告正文**，`total` 为过滤后总数 |
+| GET | `/api/v1/admin/findings/export` | 导出命中记录：`format=csv｜json`、`limit` ≤ 10000，支持相同的筛选、排序与 `exclude_status` 参数 |
 | DELETE | `/api/v1/admin/findings?confirm=true` | 清空全部命中记录、证据索引与证据文件（不可恢复，必须显式确认；投稿与举报留痕保留但解除关联） |
 | GET | `/api/v1/admin/findings/{id}` | 详情：`report_markdown`、评分因子、证据索引行 |
-| POST | `/api/v1/admin/findings/{id}/review` | `{decision: "confirmed"｜"dismissed"}` 人工审核 |
-| POST | `/api/v1/admin/findings/{id}/dispose` | `{collect_evidence?, create_report?, submit_abuse?, confirm_abuse?}` 重新处置（`confirm_abuse` 默认 `false`） |
+| POST | `/api/v1/admin/findings/{id}/review` | `{decision: "confirmed"｜"dismissed", generate_abuse_trace?}` 人工审核。确认时默认同步生成一条举报留痕（演练通道，不对外发送）；响应额外包含 `disposition` 的 `degraded / skipped / notes` |
+| POST | `/api/v1/admin/findings/{id}/dispose` | `{collect_evidence?, create_report?, submit_abuse?, confirm_abuse?}` 重新处置（`confirm_abuse` 默认 `false`）；界面上的「处置」只做取证与报告 |
+| POST | `/api/v1/admin/submissions/{id}/review` | `{decision: "accepted"｜"rejected"}` 审核举报投稿。采纳且已关联命中时，该命中转为「已确认仿冒」并生成演练留痕；排除只更新投稿状态 |
 | GET | `/api/v1/admin/abuse` | 举报留痕（默认是演练记录） |
 | POST | `/api/v1/admin/abuse/{id}/confirm` | 人工确认后改用真实通道补发 |
 
@@ -247,11 +248,11 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 打开与清理都写审计（`storage.open` / `storage.clean`）；被进程占用而无法删除的文件
 会计入 `failed` 并回显文件名，不会静默忽略。
 
-### 更新
+### 检查（原「更新」）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/v1/admin/updates` | 版本、发布阶段（当前 `stable`，界面显示「正式版」）、运行模式、数据库与证据存储占用、自检结论、升级说明 |
+| GET | `/api/v1/admin/updates` | 版本、发布阶段（当前 `stable`，界面显示「正式版」）、运行模式、数据库与证据存储占用、自检结论、升级说明。界面菜单名称为「检查」，接口路径为兼容保持不变 |
 
 ---
 
@@ -259,7 +260,7 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 
 | 路径 | 内容 |
 | --- | --- |
-| `/` | 公网侧前端（仿冒态势 / 提交举报 / 拦截提示页） |
+| `/` | 公网侧前端（仿冒态势 / 提交举报 / 拦截提示） |
 | `/gate` | 拦截中间页（后端 302 会带 `?ticket=…` 到这里） |
 | `/report` | 举报页（`/api/v1/report` 不带参数时会 302 到这里） |
 | `/admin/` | 本地管理后台前端（仅 `local` 模式） |

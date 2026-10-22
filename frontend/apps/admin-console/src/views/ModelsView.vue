@@ -7,7 +7,7 @@
  * * 密钥在本机加密后入库（Fernet），不上传任何第三方；
  * * 更新时留空表示不轮换密钥。
  */
-import { onMounted, ref } from 'vue';
+import { onActivated, ref } from 'vue';
 
 import { ApiError, api, type AssemblyView, type ModelsPage } from '@truesight/shared';
 
@@ -170,7 +170,8 @@ async function reload() {
   }
 }
 
-onMounted(load);
+// KeepAlive 每次回到本页刷新供应商列表；未提交的输入草稿保持不变。
+onActivated(load);
 </script>
 
 <template>

@@ -653,6 +653,13 @@ label span {
   padding-top: var(--space-1);
 }
 
+/* 分组保存成功的即时反馈：靠左显示，3 秒后由脚本移除。 */
+.saved-flash {
+  margin-right: auto;
+  align-self: center;
+  font-size: 12px;
+}
+
 .row {
   display: flex;
   gap: var(--space-3);
@@ -1241,6 +1248,322 @@ textarea:focus-visible {
   background: linear-gradient(90deg, var(--accent), var(--accent-strong));
 }
 
+/* -- 公网态势首页 ------------------------------------------------------- */
+
+.dash-hero {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.dash-hero-copy {
+  min-width: 0;
+}
+
+.dash-hero .eyebrow {
+  margin: 0 0 4px;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.dash-hero h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.dash-hero h2 strong {
+  color: var(--accent);
+  font-size: 1.45em;
+  font-variant-numeric: tabular-nums;
+}
+
+.dash-hero-controls {
+  flex: 0 0 auto;
+}
+
+.trend-chart {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 170px;
+  padding: 12px 2px 0;
+  overflow-x: auto;
+}
+
+.trend-col {
+  flex: 1 1 0;
+  min-width: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.trend-track {
+  height: 130px;
+  display: flex;
+  align-items: flex-end;
+  background: var(--track-bg);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.trend-fill {
+  width: 100%;
+  min-height: 2px;
+  border-radius: 6px 6px 2px 2px;
+  background: linear-gradient(180deg, var(--accent), var(--accent-soft));
+  transition: height 0.2s ease;
+}
+
+.trend-col:hover .trend-fill {
+  filter: brightness(1.15);
+}
+
+.trend-label {
+  font-size: 10px;
+  color: var(--muted);
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* -- 检查页主从布局 ----------------------------------------------------- */
+
+.update-hero {
+  display: grid;
+  grid-template-columns: minmax(250px, 1fr) minmax(0, 1.9fr);
+  gap: var(--space-4);
+  align-items: stretch;
+}
+
+.update-primary {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  background: var(--panel-soft);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius);
+  min-width: 0;
+  text-align: center;
+}
+
+.update-logo {
+  width: 64px;
+  height: 64px;
+  border-radius: 20px;
+  font-size: 28px;
+  box-shadow: 0 10px 26px var(--accent-shadow);
+}
+
+.update-primary-info {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.update-version,
+.update-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+}
+
+.update-value {
+  font-size: 30px;
+  font-weight: 700;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+
+.update-subvalue {
+  color: var(--accent);
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.update-label {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.update-secondary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--space-3);
+}
+
+/* 从属指标：数值与标签在单元格内水平、垂直都居中。 */
+.update-secondary .stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  text-align: center;
+}
+
+/* 底部的强调线也跟着内容居中，避免偏向一侧。 */
+.update-secondary .stat::after {
+  left: 30%;
+  right: 30%;
+}
+
+@media (max-width: 900px) {
+  .update-hero {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* -- 环形图（首页 / 存储页的分布展示） ---------------------------------- */
+
+.chart-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: var(--space-4);
+  align-items: center;
+}
+
+.chart-card {
+  background: var(--panel-soft);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--radius-sm);
+  padding: var(--space-3) var(--space-4);
+  min-width: 0;
+}
+
+.chart-card h3,
+.chart-card h4 {
+  margin: 0 0 var(--space-2);
+  font-size: 13px;
+}
+
+.donut {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.donut-canvas {
+  flex: 0 0 auto;
+}
+
+.donut-arc {
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+
+/*
+ * 只有鼠标真正落在某个扇区上时才让其他扇区淡出。
+ * 不能用 .donut:hover：.donut 同时包含图例，鼠标进入图例行会误触发整图变暗。
+ */
+.donut--active .donut-arc {
+  opacity: 0.55;
+}
+
+.donut .donut-arc:hover,
+.donut .donut-arc:focus-visible {
+  opacity: 1;
+  outline: none;
+}
+
+.donut-tip {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px;
+  border: 1px solid var(--panel-border-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  font-size: 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.donut-tip strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.donut-tip span {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.donut-total {
+  fill: var(--text);
+  font-size: 26px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.donut-caption {
+  fill: var(--muted);
+  font-size: 11.5px;
+}
+
+.donut-legend {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1 1 150px;
+  min-width: 0;
+}
+
+.donut-legend-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 5px 0;
+  border-bottom: 1px dashed var(--row-border);
+  font-size: 12.5px;
+}
+
+.donut-legend-row:last-child {
+  border-bottom: none;
+}
+
+.donut-swatch {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex: 0 0 auto;
+}
+
+.donut-legend-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.donut-legend-value {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.donut-percent {
+  width: 42px;
+  text-align: right;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
 /* -- 主题切换（两个前端共用） ------------------------------------------- */
 
 /* 「随机」不并进浅色/深色的外框：外框只表示「固定主题」，
@@ -1543,19 +1866,38 @@ table.findings-table td {
   overflow-wrap: anywhere;
 }
 
+/* 展开后的「条目 + 详情」用同一个强调色边框框在一起，
+ * 与上下其他条目拉开层次；否则多行信息连成一片，肉眼很难判断
+ * 哪一段详情属于哪一条命中。 */
 tr.row-expanded > td {
-  background: var(--row-hover);
+  background: var(--accent-soft);
+  border-top: 2px solid var(--accent);
+  border-bottom: none;
+}
+
+tr.row-expanded > td:first-child,
+tr.detail-row > td:first-child {
+  border-left: 2px solid var(--accent);
+}
+
+tr.row-expanded > td:last-child,
+tr.detail-row > td:last-child {
+  border-right: 2px solid var(--accent);
 }
 
 tr.detail-row > td {
-  padding: 0;
-  background: var(--disclosure-bg);
-  border-bottom: 1px solid var(--accent-border);
+  padding: 0 0 10px;
+  background: var(--panel-soft);
+  border-bottom: 2px solid var(--accent);
 }
 
 .inline-detail {
+  margin: 0 12px;
   padding: var(--space-3) var(--space-4);
-  border-left: 2px solid var(--accent);
+  border: 1px solid var(--panel-border);
+  border-top: none;
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  background: var(--disclosure-bg);
   animation: detail-reveal 160ms ease-out;
 }
 
@@ -1638,7 +1980,8 @@ table.compact td {
   color: var(--muted);
 }
 
-.reason-group ul {
+.reason-group ul,
+.task-reason-list {
   margin: 0;
   padding-left: 16px;
   font-size: 12.5px;

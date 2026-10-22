@@ -12,18 +12,19 @@ import pytest
 from app.core.errors import InputError
 from app.db.base import utcnow
 from app.db.enums import FindingSource, FindingStatus, Intent, RiskLevel
-from app.db.models import Finding
+from app.db.models import DashboardEvent, Finding
 from app.db.session import Database
 from app.engine.contracts import SiteAssessment, Verdict
 from app.services.findings import (
     REVIEW_THRESHOLD,
     FindingRecorder,
+    backfill_dashboard_projection,
     default_status_for,
     fingerprint_for,
     intent_is_actionable,
     verdict_to_risk_level,
 )
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 
 def assessment(
@@ -117,6 +118,57 @@ def test_upsert_creates_a_new_finding(recorder: FindingRecorder, database: Datab
 
     rows = _rows(database)
     assert len(rows) == 1
+
+
+def test_upsert_syncs_dashboard_projection(recorder: FindingRecorder, database: Database) -> None:
+    """命中写入时同步脱敏投影；重扫更新同一条投影而不是追加。"""
+    first = recorder.upsert(
+        domain="deep.fake.example",
+        url="https://deep.fake.example/login",
+        source=FindingSource.DGA,
+        assessment=assessment(score=70),
+    )
+    with database.session_scope() as session:
+        events = list(session.execute(select(DashboardEvent)).scalars())
+        assert len(events) == 1
+        event = events[0]
+        assert event.fingerprint == first.fingerprint
+        assert event.domain_masked == "fake.example"
+        assert event.score == 70
+        assert event.status is first.status
+        assert event.occurred_at == first.first_seen_at
+
+    recorder.upsert(
+        domain="deep.fake.example",
+        url="https://deep.fake.example/login",
+        source=None,
+        assessment=assessment(score=95),
+    )
+    with database.session_scope() as session:
+        events = list(session.execute(select(DashboardEvent)).scalars())
+        assert len(events) == 1
+        assert events[0].score == 95
+        # 趋势按首次发现时间，而不是最近一次重扫时间。
+        assert events[0].occurred_at == first.first_seen_at
+
+
+def test_backfill_dashboard_projection_is_idempotent(
+    recorder: FindingRecorder, database: Database
+) -> None:
+    """升级前的历史命中在启动时补投影，重复执行不会追加。"""
+    recorder.upsert(
+        domain="legacy.example",
+        url="https://legacy.example/",
+        source=FindingSource.DGA,
+        assessment=assessment(score=80),
+    )
+    with database.session_scope() as session:
+        session.execute(delete(DashboardEvent))
+
+    assert backfill_dashboard_projection(database) == 1
+    assert backfill_dashboard_projection(database) == 0
+    with database.session_scope() as session:
+        assert len(list(session.execute(select(DashboardEvent)).scalars())) == 1
 
 
 def test_upsert_merges_multiple_sources_into_one_row(

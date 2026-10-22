@@ -305,6 +305,8 @@ class DashboardEvent(Base, TimestampMixin):
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    #: 对应命中的去重键：同一个域名只保留一条投影，重扫时更新而不是追加。
+    fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     #: 脱敏后的域名：保留可注册域，隐去子域路径等细节由展示层负责。
     domain_masked: Mapped[str] = mapped_column(String(255), nullable=False)
     intent: Mapped[Intent] = str_enum(Intent, default=Intent.UNKNOWN, index=True)

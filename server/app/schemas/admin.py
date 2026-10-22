@@ -161,6 +161,18 @@ class FindingReviewRequest(_Request):
     decision: Literal["confirmed", "dismissed"] = Field(
         description="confirmed=确认仿冒，dismissed=排除"
     )
+    generate_abuse_trace: bool = Field(
+        default=True,
+        description="确认仿冒时是否同步生成举报留痕（默认 true；排除时忽略）",
+    )
+
+
+class SubmissionReviewRequest(_Request):
+    """举报投稿的人工审核结论。"""
+
+    decision: Literal["accepted", "rejected"] = Field(
+        description="accepted=确认仿冒并采纳投稿，rejected=排除"
+    )
 
 
 class DispositionRequest(_Request):
@@ -184,5 +196,6 @@ __all__ = [
     "ServiceToggleRequest",
     "SettingsUpdateRequest",
     "StorageTargetRequest",
+    "SubmissionReviewRequest",
     "TaskRunRequest",
 ]
