@@ -9,9 +9,6 @@
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
-> 本仓库是《大创方案》**上半部分（自研方案）** 的完整落地实现：
-> 服务端、检测引擎、本地管理后台、双前端、部署编排与文档。
->
 > **版本说明**：当前为 **1.0.0 正式版**——接口与数据结构遵循语义化版本，
 > 后续兼容性变更按 `1.x` 递增。
 
