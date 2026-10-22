@@ -13,6 +13,7 @@ from fastapi import Depends, Request
 from app.context import AppContext
 from app.core.config import Settings
 from app.core.security import SecurityServices
+from app.core.site_config import SiteConfig
 from app.scheduler.service import SchedulerService
 from app.services.admin import AdminService
 from app.services.dashboard import DashboardService
@@ -33,6 +34,14 @@ def get_settings(context: ContextDep) -> Settings:
 
 
 SettingsDep = Annotated[Settings, Depends(get_settings)]
+
+
+def get_site_config(request: Request) -> SiteConfig:
+    """根目录配置解析结果（由应用启动时写入 ``app.state``）。"""
+    return request.app.state.site_config
+
+
+SiteConfigDep = Annotated[SiteConfig, Depends(get_site_config)]
 
 
 def get_security(context: ContextDep) -> SecurityServices:

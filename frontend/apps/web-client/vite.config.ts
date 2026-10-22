@@ -1,7 +1,27 @@
+import { readFileSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
 
 import vue from '@vitejs/plugin-vue';
 import { defineConfig } from 'vite';
+
+/**
+ * 开发端口的唯一来源是仓库根目录的 truesight.config.json：
+ * 改一处即可同时调整后端代理目标与前端监听端口。
+ */
+function readRootConfig(): Record<string, any> {
+  try {
+    return JSON.parse(
+      readFileSync(new URL('../../../truesight.config.json', import.meta.url), 'utf8'),
+    );
+  } catch {
+    return {};
+  }
+}
+
+const rootConfig = readRootConfig();
+const backendPort = Number(rootConfig?.server?.port) || 8000;
+const devPort = Number(rootConfig?.frontend?.web_port) || 5173;
+const backendUrl = `http://127.0.0.1:${backendPort}`;
 
 /**
  * 公网侧前端（web-client）。
@@ -23,11 +43,14 @@ export default defineConfig({
     },
   },
   server: {
-    port: 5173,
+    port: devPort,
     proxy: {
-      '/api/v1/goto': 'http://127.0.0.1:8000',
-      '/api/v1/report': 'http://127.0.0.1:8000',
-      '/api/v1/dashboard': 'http://127.0.0.1:8000',
+      '/api/v1/goto': backendUrl,
+      '/api/v1/report': backendUrl,
+      '/api/v1/dashboard': backendUrl,
+      // 站点 Logo 与公开参数同样走开发代理（不代理任何管理接口）。
+      '/api/v1/site-config': backendUrl,
+      '/api/v1/site-logo': backendUrl,
     },
   },
   build: {

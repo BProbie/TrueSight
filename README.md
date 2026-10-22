@@ -4,7 +4,7 @@
 并把「发现 → 研判 → 取证 → 处置」串成一条**可解释、可降级、隐私最小化**的本地流水线。
 
 ![version](https://img.shields.io/badge/version-1.0.0-blue)
-![tests](https://img.shields.io/badge/tests-1100%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-1111%20passed-brightgreen)
 ![lint](https://img.shields.io/badge/ruff-clean-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
@@ -21,8 +21,8 @@
 **方式一：一键启动（推荐，首次运行会自动把环境准备好）**
 
 ```powershell
-launch.bat                 # Windows：双击本文件，或在终端执行
-./launch.sh                # Linux / macOS
+./launch.bat                 # Windows：双击本文件，或在终端执行
+./launch.sh                  # Linux / macOS
 ```
 
 它会自动：建虚拟环境并装依赖 → 生成 `server/.env` → 按需构建前端页面 → 启动服务 → 打开浏览器。
@@ -31,9 +31,24 @@ launch.bat                 # Windows：双击本文件，或在终端执行
 **方式二：分步执行（想看清每一步时用）**
 
 ```powershell
-powershell -File scripts/bootstrap.ps1     # ① 准备环境（幂等）
+powershell -File scripts/bootstrap.ps1            # ① 准备环境（幂等）
 powershell -File scripts/run.ps1 -BuildFrontend   # ② 构建前端并启动
 ```
+
+**根目录配置 `truesight.config.json`**（修改后重新启动生效）：
+
+| 字段 | 作用 |
+| --- | --- |
+| `logo.image` | 图片 Logo 与 Favicon：http(s) 地址，或相对仓库根目录的 PNG/JPG/JPEG/WEBP/GIF（远程地址由访客浏览器直接加载） |
+| `logo.fallback_glyph` / `fallback_letter` | 图片不可用时依次回退的字形与字母 |
+| `server.mode` / `host` / `port` | 一键启动的默认模式、监听地址与端口 |
+| `public.base_url` | 对外访问地址（goto 中转与举报结果页） |
+| `public.allowed_hosts` | 允许的 Host 列表；留空不启用限制，支持 `*.example.com` |
+| `public.dashboard_days` | 仿冒态势默认窗口（7 / 30 / 90） |
+| `frontend.web_port` / `admin_port` | 前端开发服务端口 |
+
+优先级：**命令行 > 环境变量 > 根配置 > 内置默认**。`launch.bat public 8010`
+仍可临时覆盖配置；`server/.env` 中显式写过的公网地址不会被根配置覆盖。
 
 启动后打开：
 
@@ -72,7 +87,7 @@ curl.exe -s "http://127.0.0.1:8000/api/v1/dashboard?days=7"
 <http://127.0.0.1:8000/admin/> → 「名单」加一个品牌资产 → 「服务」页点「立即执行」跑一轮扫描
 → 「日志」页看命中详情与报告。完整演示脚本见 [docs/FAQ.md 第十二节](docs/FAQ.md#十二怎么演示最省事)。
 
-**跑一遍质量门禁**（与 CI 同款：静态检查 + 1100 项测试 + 前端构建）：
+**跑一遍质量门禁**（与 CI 同款：静态检查 + 1111 项测试 + 前端构建）：
 
 ```powershell
 powershell -File scripts/verify.ps1
@@ -157,7 +172,7 @@ server/        FastAPI 服务端（单代码库双模式：local 全功能 / pub
   app/api/       路由（public 一组 / local 管理后台一组）
   app/scheduler/ 周期任务编排与调度接线
   app/web.py     前端静态产物挂载
-  tests/         1100 项测试（与 app 结构镜像）
+  tests/         1111 项测试（与 app 结构镜像）
 frontend/      Vue 3 双前端（npm workspaces + Vite + TS）
   apps/web-client/     公网侧：仿冒态势 / 提交举报 / 拦截提示
   apps/admin-console/  本地管理后台：八页（含存储与检查）
@@ -189,7 +204,7 @@ docs/          架构 / 检测 / 接口 / 数据与隐私 / 开发 / 部署 / FA
 
 | 约束 | 守门方式 |
 | --- | --- |
-| 每个模块先有全绿测试才进下一个模块 | 1100 项测试；`scripts/verify.ps1` 一键复现 |
+| 每个模块先有全绿测试才进下一个模块 | 1111 项测试；`scripts/verify.ps1` 一键复现 |
 | 测试绝不访问真实网络 | 注入假抓取器 / 假证书检查器 / 假简历源，或用 `respx` 打桩 |
 | 外部失败归一化为项目错误类型 | `app/core/errors.py`；上层不认识 httpx/sqlalchemy 异常 |
 | 降级必须可见 | 计划内能力必然落在 executed ∪ skipped（有专门用例） |

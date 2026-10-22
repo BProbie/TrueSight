@@ -124,7 +124,32 @@ curl -s "http://127.0.0.1:8000/api/v1/report?target=example-bank-login.top&forma
 返回计数、风险/意图/状态分布、地区分布与按天趋势；数据来自脱敏投影表，
 `meta.desensitized = true` 明确告知前端这是脱敏数据。
 
-### 6. 健康检查 `GET /healthz`
+### 6. 站点外观配置 `GET /api/v1/site-config`
+
+返回前端启动所需的公开展示参数，由仓库根目录 `truesight.config.json` 驱动：
+
+```json
+{
+  "logo_url": "/api/v1/site-logo",
+  "logo_fallback_glyph": "👀",
+  "logo_fallback_letter": "T",
+  "dashboard_days": 30,
+  "public_base_url": "https://protect.example.com"
+}
+```
+
+* `logo_url`：图片 Logo 地址；空串表示前端使用字形回退；
+* `dashboard_days`：仿冒态势默认统计窗口（只支持 7 / 30 / 90）；
+* `public_base_url`：`goto` 中转与举报结果页使用的对外地址；
+* 配置缺失或损坏时返回内置默认值，不影响页面渲染。
+
+### 7. 站点 Logo `GET /api/v1/site-logo`
+
+返回根配置指定的本地图片（PNG/JPG/JPEG/WEBP/GIF），带 1 小时缓存；
+未配置本地图片时返回 **404 `not_found`**，前端据此回退到字形 / 字母。
+本地路径必须位于配置文件所在目录内，越界路径会被忽略。
+
+### 8. 健康检查 `GET /healthz`
 
 返回 `{status, mode, protection_level, version}`。用于探活与编排层重启判断。
 

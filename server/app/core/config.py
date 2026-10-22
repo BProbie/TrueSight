@@ -334,7 +334,11 @@ class Settings(BaseSettings):
         """返回启动期应打印的安全告警（不抛异常，保证开发环境可用）。"""
         warnings: list[str] = []
         if self.secret_key.get_secret_value() == PLACEHOLDER_SECRET:
-            warnings.append("TRUESIGHT_SECRET_KEY 仍为占位值，对外提供服务前必须替换。")
+            warnings.append(
+                "主密钥 TRUESIGHT_SECRET_KEY 仍为占位值，对外提供服务前必须替换。"
+                "（Security warning: TRUESIGHT_SECRET_KEY is still the placeholder value; "
+                "replace it before exposing the service.）"
+            )
         if self.is_public and not self.ssrf.block_private_networks:
             warnings.append("公网模式下已关闭 SSRF 内网防护，风险极高。")
         if self.is_public and self.debug:

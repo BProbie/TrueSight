@@ -21,13 +21,14 @@ if errorlevel 1 (
     exit /b 1
 )
 
-set "TRUESIGHT_MODE=%~1"
-set "TRUESIGHT_PORT=%~2"
+REM Only pass explicit CLI arguments; otherwise launch.ps1 resolves
+REM environment variables and truesight.config.json in that order.
+set "MODE_ARG="
+if not "%~1"=="" set "MODE_ARG=-Mode %~1"
+set "PORT_ARG="
+if not "%~2"=="" set "PORT_ARG=-Port %~2"
 
-if "%TRUESIGHT_MODE%"=="" set "TRUESIGHT_MODE=local"
-if "%TRUESIGHT_PORT%"=="" set "TRUESIGHT_PORT=8000"
-
-powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\launch.ps1" -Mode %TRUESIGHT_MODE% -Port %TRUESIGHT_PORT%
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\launch.ps1" %MODE_ARG% %PORT_ARG%
 set "EXITCODE=%ERRORLEVEL%"
 
 REM Keep the window open when the launcher failed, so the error is readable.

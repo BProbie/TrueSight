@@ -23,6 +23,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from app import __version__
 from app.api.router import build_api_router
@@ -30,6 +31,7 @@ from app.context import AppContext, build_context
 from app.core.config import Settings, get_settings
 from app.core.errors import RateLimitedError, TrueSightError
 from app.core.logging import configure_logging, get_logger
+from app.core.site_config import SiteConfig, load_site_config
 from app.schemas.common import HealthResponse
 from app.services.findings import backfill_dashboard_projection
 from app.web import mount_frontends
@@ -50,13 +52,29 @@ def _error_response(exc: TrueSightError, *, expose_internal: bool) -> JSONRespon
     )
 
 
-def create_app(settings: Settings | None = None, *, context: AppContext | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    *,
+    context: AppContext | None = None,
+    site_config: SiteConfig | None = None,
+) -> FastAPI:
     """创建应用实例。
 
     :param settings: 全局设置；缺省从环境读取。
     :param context: 预置上下文（测试注入脚本化评估器时使用）。
+    :param site_config: 预置根配置（测试用）；缺省读取根目录配置文件。
     """
     effective_settings = settings or get_settings()
+    effective_site = site_config or load_site_config()
+    # 根配置里的公网地址只在 .env 仍使用内置默认值时生效：
+    # 显式配置过 .env 的部署保持原值，避免「改根配置把生产域名覆盖成 localhost」。
+    if (
+        effective_site.public_base_url
+        and effective_settings.public_base_url == "http://127.0.0.1:8000"
+    ):
+        effective_settings = effective_settings.model_copy(
+            update={"public_base_url": effective_site.public_base_url}
+        )
     effective_context = context or build_context(effective_settings)
 
     configure_logging(effective_settings)
@@ -106,6 +124,15 @@ def create_app(settings: Settings | None = None, *, context: AppContext | None =
         openapi_url="/openapi.json" if effective_settings.debug else None,
     )
     app.state.context = effective_context
+    app.state.site_config = effective_site
+
+    # 允许的 Host 为空表示不启用限制（单机/局域网默认）；配置后由 Starlette
+    # 直接拒绝伪造 Host 的请求，避免票据与跳转链接被 Host 头污染。
+    if effective_site.allowed_hosts:
+        app.add_middleware(
+            TrustedHostMiddleware,
+            allowed_hosts=list(effective_site.allowed_hosts),
+        )
 
     @app.exception_handler(TrueSightError)
     async def _handle_domain_error(_: Request, exc: TrueSightError) -> JSONResponse:

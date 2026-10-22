@@ -20,19 +20,94 @@ $frontend = Join-Path $root "frontend"
 function Step($name) { Write-Host "==> $name" -ForegroundColor Cyan }
 function Warn($text) { Write-Host "!! $text" -ForegroundColor Yellow }
 
+# 虚拟环境可能由 WSL/Linux 创建；Windows 不能复用，需要识别并重建。
+. (Join-Path $PSScriptRoot "venv.ps1")
+
+# py 启动器的注册表路径可能失效（例如安装目录改名后仍指向旧的 -amd64 路径）。
+# 这里按「py → PATH → 注册表及其兄弟目录 → 常见安装位置」依次探测，
+# 只要找到一个真正可执行且版本为 3.12 的解释器就继续。
+function Test-Python312 {
+    param([string]$Exe)
+    try {
+        & $Exe -c "import sys; raise SystemExit(0 if sys.version_info[:2] == (3,12) else 1)" *> $null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    }
+}
+
+function Find-Python312 {
+    $candidates = New-Object System.Collections.Generic.List[string]
+
+    try {
+        $resolved = & py -3.12 -c "import sys; print(sys.executable)" 2>$null | Select-Object -Last 1
+        if ($LASTEXITCODE -eq 0 -and $resolved) { $candidates.Add($resolved.Trim()) }
+    } catch {
+        # py 启动器不可用时继续尝试其它来源
+    }
+
+    # 注册表优先于 PATH：PATH 上可能先命中 MSYS2/Cygwin 的 Python，
+    # 它们创建的 venv 是 bin/ 布局，Windows 的 Scripts\python.exe 并不存在。
+    foreach ($key in @(
+        "HKCU:\SOFTWARE\Python\PythonCore\3.12\InstallPath",
+        "HKLM:\SOFTWARE\Python\PythonCore\3.12\InstallPath"
+    )) {
+        if (-not (Test-Path $key)) { continue }
+        $installDir = [string](Get-ItemProperty $key).'(default)'
+        if ($installDir) { $candidates.Add((Join-Path $installDir "python.exe")) }
+        $parent = Split-Path $installDir -Parent
+        if ($parent -and (Test-Path $parent)) {
+            foreach ($dir in (Get-ChildItem $parent -Directory -Filter "python-3.12*" -ErrorAction SilentlyContinue)) {
+                $candidates.Add((Join-Path $dir.FullName "python.exe"))
+            }
+        }
+    }
+
+    $command = Get-Command python3.12 -ErrorAction SilentlyContinue
+    if ($command) { $candidates.Add($command.Source) }
+    $command = Get-Command python -ErrorAction SilentlyContinue
+    if ($command) { $candidates.Add($command.Source) }
+
+    $candidates.Add((Join-Path $env:LOCALAPPDATA "Programs\Python\Python312\python.exe"))
+    $candidates.Add("C:\Python312\python.exe")
+
+    foreach ($candidate in ($candidates | Where-Object { $_ } | Select-Object -Unique)) {
+        if (-not (Test-Path $candidate)) { continue }
+        # MSYS2/Cygwin 的 Python 会生成 bin/ 布局的 venv，Windows 启动脚本不适用。
+        if ($candidate -match '\\msys|\\cygwin') { continue }
+        if (Test-Python312 -Exe $candidate) { return $candidate }
+    }
+    return $null
+}
+
 Step "检查 Python 3.12"
-$py = "py"
-try { & $py -3.12 -c "import sys; print(sys.version)" } catch {
-    Warn "未找到 py -3.12，请先安装 Python 3.12（https://www.python.org/downloads/）"
+$python312 = Find-Python312
+if (-not $python312) {
+    Warn "未找到可用的 Python 3.12（py 启动器、PATH 与注册表均不可用）"
+    Warn "请先安装 Python 3.12（https://www.python.org/downloads/）"
     exit 1
 }
+Write-Host "使用 Python：$python312" -ForegroundColor DarkGray
 
 $venv = Join-Path $server ".venv"
 if (Test-Path $venv) {
-    Step "虚拟环境已存在，跳过创建"
-} else {
+    if (Test-TruesightVenv -VenvPath $venv) {
+        Step "虚拟环境已存在且可用，跳过创建"
+    } else {
+        Warn "检测到不可用的虚拟环境（常见原因：之前用 WSL/Linux 运行过 launch.sh）"
+        Warn "Windows 无法复用该环境，正在删除并重建 server/.venv"
+        try {
+            Remove-Item -Path $venv -Recurse -Force
+        } catch {
+            Warn "删除 server/.venv 失败：请关闭占用它的程序后重试（$($_.Exception.Message)）"
+            exit 1
+        }
+    }
+}
+
+if (-not (Test-Path $venv)) {
     Step "创建虚拟环境"
-    Push-Location $server; try { & $py -3.12 -m venv .venv } finally { Pop-Location }
+    Push-Location $server; try { & $python312 -m venv .venv } finally { Pop-Location }
 }
 
 $python = Join-Path $venv "Scripts\python.exe"

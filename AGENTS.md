@@ -65,6 +65,7 @@ npm run dev:admin      # 开发服务 5174（/api 代理到 8000）
 | 打包入口 / 命令行参数 | `server/run_server.py`（目标机零环境运行；`scripts/build-exe.ps1` 是构建脚本） |
 | 运行期路径（可写数据 / 打包资源） | `server/app/core/runtime.py`（`is_frozen()` 分流 exe 旁 `data/` 与 `_MEIPASS`） |
 | 配置项 / 开关 | `app/core/config.py`（新增字段后同步 `.env.example` 与文档） |
+| Logo / 端口 / 公网 / 允许 Host | 仓库根 `truesight.config.json`（解析见 `app/core/site_config.py`；优先级：命令行 > 环境变量 > 根配置 > 内置默认） |
 | 日志与错误 | `app/core/logging.py`（用 `log_event`）、`app/core/errors.py` |
 | 层级降级 / 熔断 | `app/core/degradation.py`（`Capability` → 保护等级计划） |
 | 域名层检测 | `app/engine/dga/`（生成 / 筛查 / 新域监控） |
@@ -110,7 +111,8 @@ npm run dev:admin      # 开发服务 5174（/api 代理到 8000）
 | 给 `*.ps1` 去掉 UTF-8 BOM | Windows PowerShell 5.1 会按 ANSI 解码中文，直接语法错 |
 | 给 `*.json` 加 UTF-8 BOM | `vite build` 会报 `Unexpected token '' is not valid JSON` |
 | 在 `session_scope` 里抛业务错误后自行包装 | 该上下文原样抛出 `TrueSightError`；包装会丢掉 409/404 语义 |
-| 大改后不跑 `verify.ps1` 就宣称完成 | 门禁包含 1100 项测试 + 静态检查 + 前端构建 |
+| Windows 与 WSL 共用 `server/.venv` | Linux 会改写 `pyvenv.cfg` 的 `home`，Windows 报 `No Python at '/usr/bin\python.exe'`；启动脚本已自动检测并重建 |
+| 大改后不跑 `verify.ps1` 就宣称完成 | 门禁包含 1111 项测试 + 静态检查 + 前端构建 |
 
 ## 八、完成标准（代理自检清单）
 

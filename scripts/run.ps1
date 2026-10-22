@@ -24,8 +24,11 @@ $server = Join-Path $root "server"
 $frontend = Join-Path $root "frontend"
 $python = Join-Path $server ".venv\Scripts\python.exe"
 
-if (-not (Test-Path $python)) {
-    Write-Host "未找到虚拟环境，请先运行：pwsh -File scripts/bootstrap.ps1" -ForegroundColor Red
+. (Join-Path $PSScriptRoot "venv.ps1")
+
+if (-not (Test-TruesightVenv -VenvPath (Join-Path $server ".venv"))) {
+    Write-Host "虚拟环境不存在或不可用（可能由 WSL/Linux 创建）。" -ForegroundColor Red
+    Write-Host "请先运行：powershell -File scripts/bootstrap.ps1" -ForegroundColor Yellow
     exit 1
 }
 

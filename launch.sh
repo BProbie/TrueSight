@@ -18,21 +18,78 @@ FRONTEND="$ROOT/frontend"
 VENV="$SERVER/.venv"
 PYTHON="$VENV/bin/python"
 
-MODE="${1:-local}"
-PORT="${2:-8000}"
+CONFIG_FILE="$ROOT/truesight.config.json"
 
 info() { printf '\033[36m==>\033[0m %s\n' "$1"; }
 warn() { printf '\033[33m!!\033[0m %s\n' "$1"; }
 
+# 先定位系统 Python：读取根配置与创建 venv 都依赖它。
+PY_BIN="$(command -v python3.12 || command -v python3 || true)"
+
+# 读取 truesight.config.json 的某个键；缺失或解析失败时返回内置默认值。
+config_value() {
+    local key="$1"
+    local fallback="$2"
+    if [ -z "$PY_BIN" ] || [ ! -f "$CONFIG_FILE" ]; then
+        printf '%s\n' "$fallback"
+        return
+    fi
+    "$PY_BIN" - "$CONFIG_FILE" "$key" "$fallback" <<'PY'
+import json
+import sys
+
+config_path, key, fallback = sys.argv[1:4]
+try:
+    with open(config_path, encoding="utf-8") as handle:
+        value = json.load(handle)
+    for part in key.split("."):
+        value = value[part]
+    print(value if value not in (None, "") else fallback)
+except Exception:
+    print(fallback)
+PY
+}
+
+# 优先级：命令行 > 环境变量 > truesight.config.json > 内置默认。
+MODE="${1:-${TRUESIGHT_MODE:-}}"
+if [ -z "$MODE" ]; then MODE="$(config_value server.mode local)"; fi
+PORT="${2:-${TRUESIGHT_PORT:-}}"
+if [ -z "$PORT" ]; then PORT="$(config_value server.port 8000)"; fi
+HOST="${TRUESIGHT_HOST:-}"
+if [ -z "$HOST" ]; then HOST="$(config_value server.host 127.0.0.1)"; fi
+PUBLIC_BASE_URL="${TRUESIGHT_PUBLIC_BASE_URL:-}"
+if [ -z "$PUBLIC_BASE_URL" ]; then
+    PUBLIC_BASE_URL="$(config_value public.base_url "http://127.0.0.1:${PORT}")"
+fi
+# 根配置保留默认 localhost 地址时，让它跟随实际端口。
+if [ "$PUBLIC_BASE_URL" = "http://127.0.0.1:8000" ] && [ "$PORT" != "8000" ]; then
+    PUBLIC_BASE_URL="http://127.0.0.1:${PORT}"
+fi
+
+case "$MODE" in
+    local|public) ;;
+    *)
+        warn "运行模式只能是 local 或 public，收到：$MODE"
+        exit 1
+        ;;
+esac
+
 echo ""
 echo "  TrueSight / 明鉴 —— 旁路式金融品牌仿冒防护组件"
-echo "  模式：$MODE    端口：$PORT"
+echo "  模式：$MODE    监听：$HOST:$PORT"
+echo "  公网地址：$PUBLIC_BASE_URL"
 echo ""
 
 # -- 1) 环境 ----------------------------------------------------------------
+# Windows 创建的 .venv 没有 bin/python；直接用 python3 -m venv 复用它只会
+# 留下混合目录，因此先删除再重建（虚拟环境可随时重建，不包含业务数据）。
+if [ -d "$VENV" ] && [ ! -x "$PYTHON" ]; then
+    warn "检测到非 Linux 虚拟环境（可能是 Windows 创建的），将删除并重建"
+    rm -rf "$VENV"
+fi
+
 if [ ! -x "$PYTHON" ]; then
     info "首次运行：创建虚拟环境并安装依赖"
-    PY_BIN="$(command -v python3.12 || command -v python3 || true)"
     if [ -z "$PY_BIN" ]; then
         warn "未找到 Python 3.12，请先安装（https://www.python.org/downloads/）"
         exit 1
@@ -77,8 +134,9 @@ echo "  按 Ctrl+C 停止服务"
 echo ""
 
 export TRUESIGHT_MODE="$MODE"
-export TRUESIGHT_HOST="127.0.0.1"
+export TRUESIGHT_HOST="$HOST"
 export TRUESIGHT_PORT="$PORT"
+export TRUESIGHT_PUBLIC_BASE_URL="$PUBLIC_BASE_URL"
 
 cd "$SERVER"
-exec "$PYTHON" -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port "$PORT"
+exec "$PYTHON" -m uvicorn app.main:create_app --factory --host "$HOST" --port "$PORT"

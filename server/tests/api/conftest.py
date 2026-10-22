@@ -17,6 +17,7 @@ import pytest
 from app.context import AppContext, build_context
 from app.core.config import Settings
 from app.core.logging import LOGGER_NAMESPACE
+from app.core.site_config import SiteConfig
 from app.db.enums import ListEntryKind, ListType
 from app.db.models import ListEntry, ProtectedAsset
 from app.engine.contracts import SiteAssessment, Verdict
@@ -88,6 +89,7 @@ def build_client(
         assessor: ScriptedAssessor | None = None,
         settings_override: Settings | None = None,
         seed: bool = False,
+        site_config: SiteConfig | None = None,
     ) -> TestClient:
         active_settings = settings_override or settings
         context = build_context(
@@ -99,7 +101,7 @@ def build_client(
         if seed:
             _seed_lists(context)
         opened.append(context)
-        return TestClient(create_app(active_settings, context=context))
+        return TestClient(create_app(active_settings, context=context, site_config=site_config))
 
     yield _factory
 

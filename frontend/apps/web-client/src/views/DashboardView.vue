@@ -13,6 +13,7 @@ import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import {
   api,
   DonutChart,
+  fetchSiteConfig,
   formatTime,
   type DashboardBucket,
   type DashboardStats,
@@ -126,8 +127,11 @@ function setWindow(value: number) {
 // 脱敏投影会随扫描更新；每 60 秒自动刷新一次，页面切走时清理定时器。
 let refreshTimer: ReturnType<typeof globalThis.setInterval> | null = null;
 
-onMounted(() => {
-  void load();
+onMounted(async () => {
+  // 默认统计窗口来自根配置；接口失败时 fetchSiteConfig 内部回退 30 天。
+  const site = await fetchSiteConfig();
+  if ([7, 30, 90].includes(site.dashboard_days)) days.value = site.dashboard_days;
+  await load();
   refreshTimer = globalThis.setInterval(() => {
     if (document.visibilityState === 'visible') void load();
   }, 60_000);

@@ -240,7 +240,10 @@ def test_llm_api_key_is_masked_and_readable_explicitly(monkeypatch: pytest.Monke
 
 def test_security_warnings_flag_placeholder_secret() -> None:
     warnings = make_settings().security_warnings()
-    assert any("SECRET_KEY" in w for w in warnings)
+    secret_warning = next(w for w in warnings if "SECRET_KEY" in w)
+    # 中文为主、英文为辅：界面先给中文结论，括号里保留英文原文便于排查。
+    assert "主密钥" in secret_warning and "占位值" in secret_warning
+    assert "placeholder" in secret_warning
     assert make_settings(secret_key="a-real-key").security_warnings() == []
 
 

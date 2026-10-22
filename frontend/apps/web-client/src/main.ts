@@ -7,7 +7,7 @@
 
 import { createApp } from 'vue';
 
-import { initTheme } from '@truesight/shared';
+import { applySiteFavicon, fetchSiteConfig, initTheme } from '@truesight/shared';
 
 import App from './App.vue';
 // 样式集中在共享包里，两个应用共用同一套设计变量，避免各写一份而逐渐跑偏。
@@ -15,4 +15,6 @@ import '../../../packages/shared/styles.css';
 
 // 先应用主题再挂载，避免页面先闪一下默认配色。
 initTheme();
+// 站点配置中的 Logo 同时作为 Favicon；失败时保留 HTML 里的内置图标。
+void fetchSiteConfig().then(applySiteFavicon);
 createApp(App).mount('#app');

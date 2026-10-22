@@ -1,0 +1,21 @@
+{
+  "logo": {
+    "image": "",
+    "fallback_glyph": "👀",
+    "fallback_letter": "T"
+  },
+  "server": {
+    "mode": "local",
+    "host": "127.0.0.1",
+    "port": 8000
+  },
+  "public": {
+    "base_url": "http://127.0.0.1:8000",
+    "allowed_hosts": [],
+    "dashboard_days": 30
+  },
+  "frontend": {
+    "web_port": 5173,
+    "admin_port": 5174
+  }
+}

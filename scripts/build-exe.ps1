@@ -102,8 +102,14 @@ $exe = Join-Path $distPath "TrueSight.exe"
 if (-not (Test-Path $exe)) { throw "未找到输出文件：$exe" }
 $sizeMb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
 
+# 根配置放到 exe 旁边：打包后仍可修改 Logo、端口、公网地址，而不用重新打包。
+$configSource = Join-Path $root "truesight.config.json"
+if (Test-Path $configSource) {
+    Copy-Item $configSource (Join-Path $distPath "truesight.config.json") -Force
+}
+
 Write-Host ""
 Write-Host "打包完成：$exe（$sizeMb MB）" -ForegroundColor Green
 Write-Host "运行方式：双击 TrueSight.exe，或执行 `"$exe`" --port 8000 --no-browser" -ForegroundColor Green
 Write-Host "数据目录：exe 旁的 data\\（数据库、证据、日志都写在这里）。" -ForegroundColor Yellow
-Write-Host "配置：可在 exe 旁放置 .env（参照 server/.env.example），也可用命令行参数覆盖。" -ForegroundColor Yellow
+Write-Host "配置：exe 旁的 truesight.config.json（Logo/端口/公网）与 .env（密钥/开关）；命令行参数仍可覆盖。" -ForegroundColor Yellow

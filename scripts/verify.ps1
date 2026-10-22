@@ -24,9 +24,11 @@ $python = Join-Path $server ".venv\Scripts\python.exe"
 
 function Step($name) { Write-Host "==> $name" -ForegroundColor Cyan }
 
-if (-not (Test-Path $python)) {
-    Write-Host "未找到虚拟环境：$python" -ForegroundColor Red
-    Write-Host "请先运行：powershell -File scripts/bootstrap.ps1" -ForegroundColor Yellow
+. (Join-Path $PSScriptRoot "venv.ps1")
+
+if (-not (Test-TruesightVenv -VenvPath (Join-Path $server ".venv"))) {
+    Write-Host "虚拟环境不存在或不可用：$python" -ForegroundColor Red
+    Write-Host "若曾在 WSL/Linux 运行过 launch.sh，Windows 需先重建：powershell -File scripts/bootstrap.ps1" -ForegroundColor Yellow
     exit 1
 }
 

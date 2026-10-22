@@ -20,8 +20,10 @@
 # =============================================================================
 
 param(
-    [ValidateSet("local", "public")][string]$Mode = "local",
-    [int]$Port = 8000,
+    # 不使用 ValidateSet：空字符串需要表示「未指定」，由下方按
+    # 命令行 → 环境变量 → 根配置 → 内置默认 的顺序解析后再校验。
+    [string]$Mode = "",
+    [int]$Port = 0,
     [switch]$NoBuild,      # 跳过前端构建
     [switch]$NoBrowser     # 不自动打开浏览器
 )
@@ -36,14 +38,60 @@ $python = Join-Path $venv "Scripts\python.exe"
 function Step($name) { Write-Host "==> $name" -ForegroundColor Cyan }
 function Warn($text) { Write-Host "!! $text" -ForegroundColor Yellow }
 
+# 虚拟环境可能由 WSL/Linux 创建；Windows 不能复用，需要识别并重建。
+. (Join-Path $PSScriptRoot "venv.ps1")
+
+# -- 0) 根配置：命令行 > 环境变量 > truesight.config.json > 内置默认 ----------
+function Read-RootConfig {
+    $configPath = Join-Path $root "truesight.config.json"
+    if (-not (Test-Path $configPath)) { return $null }
+    try {
+        return Get-Content -Path $configPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    } catch {
+        Warn "根配置解析失败（$configPath），已使用内置默认值"
+        return $null
+    }
+}
+
+$rootConfig = Read-RootConfig
+
+if (-not $Mode) { $Mode = $env:TRUESIGHT_MODE }
+if (-not $Mode -and $rootConfig -and $rootConfig.server) { $Mode = [string]$rootConfig.server.mode }
+if (-not $Mode) { $Mode = "local" }
+if ($Mode -notin @("local", "public")) {
+    Warn "运行模式只能是 local 或 public，收到：$Mode"
+    exit 1
+}
+
+if ($Port -le 0 -and $env:TRUESIGHT_PORT) { $Port = [int]$env:TRUESIGHT_PORT }
+if ($Port -le 0 -and $rootConfig -and $rootConfig.server -and $rootConfig.server.port) {
+    $Port = [int]$rootConfig.server.port
+}
+if ($Port -le 0) { $Port = 8000 }
+
+$bindHost = $env:TRUESIGHT_HOST
+if (-not $bindHost -and $rootConfig -and $rootConfig.server) { $bindHost = [string]$rootConfig.server.host }
+if (-not $bindHost) { $bindHost = "127.0.0.1" }
+
+$publicBaseUrl = $env:TRUESIGHT_PUBLIC_BASE_URL
+if (-not $publicBaseUrl -and $rootConfig -and $rootConfig.public) {
+    $publicBaseUrl = [string]$rootConfig.public.base_url
+}
+if (-not $publicBaseUrl) { $publicBaseUrl = "http://127.0.0.1:$Port" }
+# 根配置保留默认 localhost 地址时，让它跟随实际端口，避免换端口后中转链接仍指向 8000。
+if ($publicBaseUrl -eq "http://127.0.0.1:8000" -and $Port -ne 8000) {
+    $publicBaseUrl = "http://127.0.0.1:$Port"
+}
+
 Write-Host ""
 Write-Host "  TrueSight / 明鉴 —— 旁路式金融品牌仿冒防护组件" -ForegroundColor Green
-Write-Host "  模式：$Mode    端口：$Port" -ForegroundColor DarkGray
+Write-Host "  模式：$Mode    监听：$bindHost`:$Port" -ForegroundColor DarkGray
+Write-Host "  公网地址：$publicBaseUrl" -ForegroundColor DarkGray
 Write-Host ""
 
 # -- 1) 环境 ----------------------------------------------------------------
-if (-not (Test-Path $python)) {
-    Step "首次运行：准备环境（建虚拟环境、装依赖）"
+if (-not (Test-TruesightVenv -VenvPath $venv)) {
+    Step "环境缺失或不可用：准备 Windows 虚拟环境（建环境、装依赖）"
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "bootstrap.ps1")
     if ($LASTEXITCODE -ne 0) { Warn "环境准备失败，请查看上面的输出"; exit 1 }
 } else {
@@ -146,8 +194,9 @@ if ($needBuild -and -not $NoBuild) {
 
 # -- 4) 启动 ----------------------------------------------------------------
 $env:TRUESIGHT_MODE = $Mode
-$env:TRUESIGHT_HOST = "127.0.0.1"
+$env:TRUESIGHT_HOST = $bindHost
 $env:TRUESIGHT_PORT = "$Port"
+$env:TRUESIGHT_PUBLIC_BASE_URL = $publicBaseUrl
 
 Write-Host ""
 Write-Host "  公网侧页面：http://127.0.0.1:$Port/" -ForegroundColor Green
@@ -171,7 +220,7 @@ if (-not $NoBrowser -and $env:TRUESIGHT_NO_BROWSER -ne "1") {
 
 Push-Location $server
 try {
-    & $python -m uvicorn app.main:create_app --factory --host 127.0.0.1 --port $Port
+    & $python -m uvicorn app.main:create_app --factory --host $bindHost --port $Port
 } finally {
     Pop-Location
 }

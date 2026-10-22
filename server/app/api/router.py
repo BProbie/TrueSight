@@ -17,6 +17,7 @@ from app.api.local import PAGE_ROUTERS
 from app.api.public import dashboard as public_dashboard
 from app.api.public import goto as public_goto
 from app.api.public import report as public_report
+from app.api.public import site as public_site
 from app.core.config import Settings
 from app.core.logging import get_logger, log_event
 
@@ -30,6 +31,7 @@ def build_api_router(settings: Settings) -> APIRouter:
     router.include_router(public_dashboard.router)
     router.include_router(public_goto.router)
     router.include_router(public_report.router)
+    router.include_router(public_site.router)
 
     if settings.is_local:
         # 管理后台能改配置、能触发对外请求，因此**只在本地模式挂载**。

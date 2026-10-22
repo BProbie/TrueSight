@@ -3,9 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <!-- 管理后台只在本机运行；禁止外部资源与外部跳转，降低误泄露面 -->
+    <!-- 管理后台只在本机运行；默认不引用外部资源；远程 Logo 由配置显式开启 -->
     <meta name="referrer" content="no-referrer" />
     <title>TrueSight / 明鉴 · 本地管理后台</title>
+    <!-- 内置回退图标：站点配置加载后会用配置的 Logo 替换 -->
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%234f8cff'/%3E%3Ctext x='32' y='43' text-anchor='middle' font-size='34' font-family='sans-serif' font-weight='700' fill='%23ffffff'%3ET%3C/text%3E%3C/svg%3E"
+    />
   </head>
   <body>
     <div id="app"></div>
