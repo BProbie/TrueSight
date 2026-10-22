@@ -224,30 +224,54 @@ async def test_safe_verdict_always_allows(level: int) -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("verdict", [Verdict.SUSPICIOUS, Verdict.DANGEROUS])
 @pytest.mark.parametrize(
     ("level", "expected"),
     [
-        (1, GotoAction.WARN),
+        (1, GotoAction.ALLOW),
         (2, GotoAction.CONFIRM),
-        (3, GotoAction.BLOCK),
-        (4, GotoAction.BLOCK),
+        (3, GotoAction.CONFIRM),
+        (4, GotoAction.CONFIRM),
         (5, GotoAction.BLOCK),
     ],
 )
-async def test_risk_verdict_follows_protection_level(
-    verdict: Verdict, level: int, expected: GotoAction
-) -> None:
-    assessor = ScriptedAssessor(make_assessment(verdict, score=80))
+async def test_medium_risk_scope_by_level(level: int, expected: GotoAction) -> None:
+    """中等风险：1 级放行；2–4 级确认（次数递增）；5 级拦截。"""
+    assessor = ScriptedAssessor(make_assessment(Verdict.SUSPICIOUS, score=45))
     service = make_service(level=level, assessor=assessor)
 
     decision = await service.decide(to_raw="https://fake.example/login")
 
     assert decision.action is expected
-    assert decision.needs_gate is True
-    # 非放行动作必须携带票据
-    assert decision.ticket is not None
     assert assessor.calls == [("fake.example", level)]
+    if expected is GotoAction.ALLOW:
+        assert decision.needs_gate is False
+        assert decision.ticket is None
+    else:
+        assert decision.needs_gate is True
+        assert decision.ticket is not None
+
+
+async def test_high_and_critical_risk_warns_at_level_one() -> None:
+    """高危/极高：1 级只提示，不拦截；中低风险的放行不适用于这一档。"""
+    assessor = ScriptedAssessor(make_assessment(Verdict.DANGEROUS, score=80))
+    service = make_service(level=1, assessor=assessor)
+
+    decision = await service.decide(to_raw="https://fake.example/login")
+
+    assert decision.action is GotoAction.WARN
+    assert decision.needs_gate is True
+    assert decision.ticket is not None
+
+
+async def test_confirmations_increase_with_level() -> None:
+    """2/3/4 级分别需要 1/2/3 次确认；5 级不可继续。"""
+    assessor = ScriptedAssessor(make_assessment(Verdict.DANGEROUS, score=80))
+    expected = {2: 1, 3: 2, 4: 3, 5: 0}
+    for level, count in expected.items():
+        decision = await make_service(level=level, assessor=assessor).decide(
+            to_raw="https://fake.example/login"
+        )
+        assert decision.confirmations_required == count
 
 
 # ---------------------------------------------------------------------------
@@ -384,6 +408,46 @@ async def test_ticket_resume_allows_after_confirmation() -> None:
     assert resumed.target == "https://fake.example/login?x=1"
 
 
+async def test_resume_requires_multiple_confirmations_at_level_three() -> None:
+    """3 级必须完成 2 次确认；少一次直接拒绝。"""
+    service = make_service(
+        level=3,
+        assessor=ScriptedAssessor(make_assessment(Verdict.DANGEROUS, score=88)),
+        settings_overrides={
+            "goto": {
+                "decision_timeout_ms": 1200,
+                "max_redirect_hops": 3,
+                "ticket_ttl_seconds": 300,
+                "human_verify_from_level": 3,
+            }
+        },
+    )
+    decision = await service.decide(to_raw="https://fake.example/login")
+    assert decision.action is GotoAction.CONFIRM
+    assert decision.confirmations_required == 2
+
+    with pytest.raises(HumanVerifyRequiredError):
+        service.resume(ticket=decision.ticket or "", verified_human=True, confirmations=1)
+
+    resumed = service.resume(ticket=decision.ticket or "", verified_human=True, confirmations=2)
+    assert resumed.action is GotoAction.ALLOW
+
+
+async def test_inspect_ticket_exposes_risk_details() -> None:
+    """确认页可从票据读取风险等级、分数、依据与确认次数。"""
+    service = make_service(
+        level=3,
+        assessor=ScriptedAssessor(make_assessment(Verdict.DANGEROUS, score=88)),
+    )
+    decision = await service.decide(to_raw="https://fake.example/login")
+    info = service.inspect_ticket(decision.ticket or "")
+
+    assert info["risk_level"] == "high"
+    assert info["score"] == 88
+    assert info["reasons"] == ["脚本化结论"]
+    assert info["confirmations_required"] == 2
+
+
 async def test_resume_requires_human_verification_at_high_level() -> None:
     service = make_service(
         level=2,
@@ -414,14 +478,14 @@ async def test_resume_with_forged_ticket_is_rejected() -> None:
 
 async def test_blocked_decision_stays_blocked_on_resume() -> None:
     service = make_service(
-        level=3,
+        level=5,
         assessor=ScriptedAssessor(make_assessment(Verdict.DANGEROUS, score=95)),
     )
     decision = await service.decide(to_raw="https://fake.example/login")
     assert decision.action is GotoAction.BLOCK
     assert decision.ticket is not None
 
-    resumed = service.resume(ticket=decision.ticket, verified_human=True)
+    resumed = service.resume(ticket=decision.ticket, verified_human=True, confirmations=5)
 
     assert resumed.action is GotoAction.BLOCK
     assert resumed.reason_code == "blocked"

@@ -93,23 +93,49 @@ def test_blacklisted_target_requires_confirmation_at_level_two(
     assert payload["reason_code"] == "blacklist.risk_confirm"
 
 
-def test_blacklisted_target_is_blocked_at_level_three(
+def test_blacklisted_target_requires_multiple_confirmations_at_level_three(
     build_client: Callable[..., TestClient], settings: Settings
 ) -> None:
     strict = settings.model_copy(update={"protection_level": 3})
     with build_client(seed=True, settings_override=strict) as client:
         response = client.get("/api/v1/goto?format=json&to=https://evil.test/login")
+    payload = response.json()
+    assert payload["action"] == "confirm"
+    assert payload["risk_level"] == "critical"
+    assert payload["confirmations_required"] == 2
+
+
+def test_blacklisted_target_is_blocked_at_level_five(
+    build_client: Callable[..., TestClient], settings: Settings
+) -> None:
+    strict = settings.model_copy(update={"protection_level": 5})
+    with build_client(seed=True, settings_override=strict) as client:
+        response = client.get("/api/v1/goto?format=json&to=https://evil.test/login")
     assert response.json()["action"] == "block"
+    assert response.json()["confirmations_required"] == 0
 
 
-def test_risk_warning_at_level_one(
+def test_high_risk_warns_at_level_one(
     build_client: Callable[..., TestClient], settings: Settings
 ) -> None:
     relaxed = settings.model_copy(update={"protection_level": 1})
-    assessor = ScriptedAssessor(Verdict.SUSPICIOUS, score=70)
+    assessor = ScriptedAssessor(Verdict.DANGEROUS, score=70)
     with build_client(assessor=assessor, settings_override=relaxed, seed=True) as client:
         response = client.get("/api/v1/goto?format=json&to=https://maybe.test/")
     assert response.json()["action"] == "warn"
+
+
+def test_medium_risk_is_allowed_at_level_one(
+    build_client: Callable[..., TestClient], settings: Settings
+) -> None:
+    """1 级只处理高危及以上；中等风险直接放行。"""
+    relaxed = settings.model_copy(update={"protection_level": 1})
+    assessor = ScriptedAssessor(Verdict.SUSPICIOUS, score=45)
+    with build_client(assessor=assessor, settings_override=relaxed, seed=True) as client:
+        response = client.get("/api/v1/goto?format=json&to=https://medium.test/")
+    payload = response.json()
+    assert payload["action"] == "allow"
+    assert payload["reason_code"] == "assessment.risk_below_threshold"
 
 
 def test_gate_redirect_carries_ticket(seeded_client: TestClient) -> None:
@@ -194,22 +220,79 @@ def test_confirm_rejects_human_challenge_from_another_subject(
     assert response.json()["error"]["code"] == "human_verify_required"
 
 
-def test_confirm_accepts_matching_human_challenge_at_high_level(
+def test_level_three_requires_two_confirmations(
     build_client: Callable[..., TestClient], settings: Settings
 ) -> None:
     strict = settings.model_copy(update={"protection_level": 3})
     with build_client(seed=True, settings_override=strict) as client:
         challenge = client.get("/api/v1/goto/challenge").json()["challenge"]
-        # 3 级下黑名单目标会被判为 block，因此这里换成「可疑」以验证确认流程
+        decision = client.get("/api/v1/goto?format=json&to=https://evil.test/login").json()
+        assert decision["action"] == "confirm"
+        assert decision["confirmations_required"] == 2
+
+        too_few = client.post(
+            "/api/v1/goto/confirm",
+            json={
+                "ticket": decision["ticket"],
+                "human_token": challenge,
+                "confirmations": 1,
+            },
+        )
+        enough = client.post(
+            "/api/v1/goto/confirm",
+            json={
+                "ticket": decision["ticket"],
+                "human_token": challenge,
+                "confirmations": 2,
+            },
+        )
+    assert too_few.status_code == 403
+    assert too_few.json()["error"]["code"] == "human_verify_required"
+    assert enough.status_code == 200
+    assert enough.json()["allowed"] is True
+
+
+def test_level_five_block_cannot_be_bypassed(
+    build_client: Callable[..., TestClient], settings: Settings
+) -> None:
+    strict = settings.model_copy(update={"protection_level": 5})
+    with build_client(seed=True, settings_override=strict) as client:
+        challenge = client.get("/api/v1/goto/challenge").json()["challenge"]
         decision = client.get("/api/v1/goto?format=json&to=https://evil.test/login").json()
         assert decision["action"] == "block"
-        # block 即使通过人机验证也不会放行
         response = client.post(
             "/api/v1/goto/confirm",
-            json={"ticket": decision["ticket"], "human_token": challenge},
+            json={
+                "ticket": decision["ticket"],
+                "human_token": challenge,
+                "confirmations": 5,
+            },
         )
     assert response.status_code == 200
     assert response.json()["allowed"] is False
+
+
+def test_inspect_ticket_returns_risk_details(
+    build_client: Callable[..., TestClient], settings: Settings
+) -> None:
+    """确认页只凭票据即可拿到风险等级、分数、依据与确认次数。"""
+    strict = settings.model_copy(update={"protection_level": 3})
+    assessor = ScriptedAssessor(Verdict.DANGEROUS, score=88)
+    with build_client(assessor=assessor, seed=True, settings_override=strict) as client:
+        decision = client.get("/api/v1/goto?format=json&to=https://fake.test/").json()
+        response = client.get("/api/v1/goto/inspect", params={"ticket": decision["ticket"]})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["risk_level"] == "high"
+    assert payload["score"] == 88
+    assert payload["reasons"]
+    assert payload["confirmations_required"] == 2
+
+
+def test_inspect_rejects_forged_ticket(seeded_client: TestClient) -> None:
+    response = seeded_client.get("/api/v1/goto/inspect", params={"ticket": "forged.sig"})
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == "ticket_invalid"
 
 
 def test_confirm_rejects_forged_ticket(seeded_client: TestClient) -> None:

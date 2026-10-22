@@ -54,6 +54,8 @@
   "reason": "域名与品牌域高度形近，且页面存在仿冒登录表单",
   "needs_gate": true,
   "ticket": "eyJ…",
+  "risk_level": "medium",
+  "confirmations_required": 1,
   "assessment": {
     "domain": "example-bank-login.top",
     "verdict": "suspicious",
@@ -81,21 +83,63 @@ curl -s "http://127.0.0.1:8000/api/v1/goto?to=http%3A%2F%2F127.0.0.1%2F&format=j
 > （`blocked_ssrf`）——所以不要用不存在的域名做联调，那会看到 SSRF 拦截而不是判定结果。
 > 未登记的域名会走真实检测（robots + 抓取 + TLS），受 `goto.decision_timeout_ms` 预算约束。
 
+**风险处理范围**（按风险等级，而不是只看结论字符串）：
+
+| 保护等级 | 触发范围 | 动作 | 确认次数 |
+| ---: | --- | --- | ---: |
+| 0 | 不处理 | 直接放行 | 0 |
+| 1 | **高危 / 极高** | 风险提示，可继续 | 1 |
+| 2 | **中等及以上** | 展示明细后确认 | 1 |
+| 3 | **中等及以上** | 展示明细后多次确认 | 2 |
+| 4 | **中等及以上** | 展示明细后多次确认 | 3 |
+| 5 | **中等及以上** | 直接拦截，不可继续 | 0 |
+
+> 「无法判定」（超时 / 能力不可用）仍按从严路径处理：1 级提示、2 级确认、3 级及以上拦截；
+> 它与「已知风险等级」是两条不同的策略线。
+
 ### 2. 用户确认继续 `POST /api/v1/goto/confirm`
 
 | 字段 | 说明 |
 | --- | --- |
 | `ticket` | 由 `/goto` 签发的一次性票据（默认 300s 有效） |
 | `human_token` | 可选，人机验证挑战票据（保护等级 ≥ 3 时必需） |
+| `confirmations` | 已完成的确认次数；3 / 4 级分别要求 2 / 3 次 |
 
 返回 `{action, allowed, target, reason, extra}`。`allowed=true` 时前端跳 `target`。
+确认次数不足时返回 **403 `human_verify_required`**，并在 `detail` 中给出 `required / received`。
 
 ### 3. 人机验证挑战 `GET /api/v1/goto/challenge`
 
 返回 `{challenge, ttl_seconds}`。**演示实现**：直接签发一枚与人机验证主体绑定的票据；
 生产环境应在此接入真实人机验证（滑块 / 短信），后端校验逻辑无需改动。
 
-### 4. 人工举报 `GET /api/v1/report`
+> 人机验证主体只由 **IP + User-Agent** 派生，不含请求路径 —— 否则「挑战」与「确认」
+> 两个路径会得到不同主体，用户永远无法通过验证。
+
+### 4. 风险票据明细 `GET /api/v1/goto/inspect`
+
+| 参数 | 必填 | 说明 |
+| --- | --- | --- |
+| `ticket` | 是 | 由 `/goto` 签发的票据 |
+
+返回签名票据里的展示信息，**不会重新评估**：
+
+```json
+{
+  "level": 3,
+  "action": "confirm",
+  "target_host": "example-bank-login.top",
+  "verdict": "suspicious",
+  "risk_level": "medium",
+  "score": 49,
+  "reasons": ["与品牌域名完全同名，仅顶级域不同", "页面标题直接使用了品牌名称"],
+  "confirmations_required": 2
+}
+```
+
+前端「拦截提示」页用它展示风险明细与剩余确认次数；票据无效/过期返回 **401 `ticket_invalid`**。
+
+### 5. 人工举报 `GET /api/v1/report`
 
 | 参数 | 必填 | 说明 |
 | --- | --- | --- |
@@ -115,7 +159,7 @@ curl -s "http://127.0.0.1:8000/api/v1/report?target=example-bank-login.top&forma
 `pending_review`（转人工）· `accepted` · `rejected`（举报自家资产或白名单站点）·
 `duplicate`（同域 30 分钟内重复提交，已合并）。
 
-### 5. 态势看板 `GET /api/v1/dashboard`
+### 6. 态势看板 `GET /api/v1/dashboard`
 
 | 参数 | 说明 |
 | --- | --- |
@@ -124,7 +168,7 @@ curl -s "http://127.0.0.1:8000/api/v1/report?target=example-bank-login.top&forma
 返回计数、风险/意图/状态分布、地区分布与按天趋势；数据来自脱敏投影表，
 `meta.desensitized = true` 明确告知前端这是脱敏数据。
 
-### 6. 站点外观配置 `GET /api/v1/site-config`
+### 7. 站点外观配置 `GET /api/v1/site-config`
 
 返回前端启动所需的公开展示参数，由仓库根目录 `truesight.config.json` 驱动：
 
@@ -143,13 +187,14 @@ curl -s "http://127.0.0.1:8000/api/v1/report?target=example-bank-login.top&forma
 * `public_base_url`：`goto` 中转与举报结果页使用的对外地址；
 * 配置缺失或损坏时返回内置默认值，不影响页面渲染。
 
-### 7. 站点 Logo `GET /api/v1/site-logo`
+### 8. 站点 Logo `GET /api/v1/site-logo`
 
 返回根配置指定的本地图片（PNG/JPG/JPEG/WEBP/GIF），带 1 小时缓存；
 未配置本地图片时返回 **404 `not_found`**，前端据此回退到字形 / 字母。
-本地路径必须位于配置文件所在目录内，越界路径会被忽略。
+支持相对路径（锚定配置文件目录，`../` 越界会被忽略）与绝对路径
+（包括 Windows 的 `D:\...`；JSON 中反斜杠需写成 `\\`，或直接使用 `/`）。
 
-### 8. 健康检查 `GET /healthz`
+### 9. 健康检查 `GET /healthz`
 
 返回 `{status, mode, protection_level, version}`。用于探活与编排层重启判断。
 

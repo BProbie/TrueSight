@@ -77,8 +77,8 @@ def test_invalid_json_falls_back(tmp_path: Path) -> None:
     assert any("读取失败" in message for message in config.warnings)
 
 
-def test_logo_outside_config_dir_is_rejected(tmp_path: Path) -> None:
-    """Logo 不允许指向配置目录之外，避免任意文件读取。"""
+def test_relative_logo_cannot_escape_config_dir(tmp_path: Path) -> None:
+    """相对路径不允许用 ../ 离开配置目录，避免无意的越界读取。"""
     outside = tmp_path.parent / "outside-logo.png"
     outside.write_bytes(b"png")
     config_dir = tmp_path / "config"
@@ -91,7 +91,26 @@ def test_logo_outside_config_dir_is_rejected(tmp_path: Path) -> None:
     config = load_site_config(config_path)
 
     assert config.logo_path is None
-    assert any("配置文件所在目录内" in message for message in config.warnings)
+    assert any("相对路径不能离开" in message for message in config.warnings)
+
+
+def test_absolute_logo_path_is_accepted(tmp_path: Path) -> None:
+    """绝对路径（含 Windows 的 D:\\... 写法）是显式配置，允许指向任意目录。"""
+    logo = tmp_path / "external" / "logo.png"
+    logo.parent.mkdir()
+    logo.write_bytes(b"png")
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    config_path = _write_config(
+        config_dir / "truesight.config.json",
+        {"logo": {"image": str(logo)}},
+    )
+
+    config = load_site_config(config_path)
+
+    assert config.logo_path == logo.resolve()
+    assert config.logo_url == "/api/v1/site-logo"
+    assert config.warnings == ()
 
 
 def test_logo_with_unsupported_suffix_is_rejected(tmp_path: Path) -> None:

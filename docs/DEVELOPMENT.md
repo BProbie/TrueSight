@@ -13,7 +13,20 @@ powershell -File scripts/run.ps1           # 启动服务（可选 -BuildFronten
 脚本都是幂等的：已存在的虚拟环境、依赖、`.env` 都不会被覆盖（主密钥不会被自动改写）。
 `launch.bat` / `launch.sh` 只是 `bootstrap` + `run` 的组合（按需构建前端），适合演示与首次上手。
 
-手动方式与依赖版本见 [server/README.md](../server/README.md)。
+打包（构建阶段仍需要 Python 3.12 + Node 20）：
+
+```powershell
+powershell -File scripts/build-exe.ps1      # Windows：dist/TrueSight.exe（可选 img/logo.ico 图标）
+```
+
+```bash
+bash scripts/build-elf.sh                   # Linux / WSL2：dist/linux/TrueSight（ELF）
+```
+
+两边使用独立的虚拟环境：Windows 是 `server/.venv`，Linux 默认 `server/.venv-linux`，
+交替构建不会互相破坏。手动方式与依赖版本见 [server/README.md](../server/README.md)。
+项目现状、算法、全流程与创新点见 [STATUS](STATUS.md)、[ALGORITHMS](ALGORITHMS.md)、
+[FLOWS](FLOWS.md)、[INNOVATIONS](INNOVATIONS.md)。
 
 ## 二、铁律（改动前请先读）
 
@@ -125,6 +138,8 @@ cd server
 | 前端页面 404 但接口正常 | 没构建前端产物 | `npm run build`，或忽略（接口不受影响） |
 | `/admin` 挂载后接口 404 | 根路径挂载顺序写反 | 先挂 `/admin` 再挂 `/`（`app/web.py` 已注明） |
 | `npm install` 报 EPERM | 默认 npm 缓存目录不可写 | `$env:npm_config_cache="<仓库内路径>"`（脚本已处理） |
+| Windows 下 `No pyvenv.cfg file` / `No Python at '/usr/bin\python.exe'` | WSL 把共用的 `server/.venv` 改写成了 Linux 布局 | Windows 脚本会检测并自动重建；Linux 侧改用 `server/.venv-linux`，不再删除 Windows venv |
+| WSL/Windows 构建报缺少 `@rollup/rollup-*-gnu` 或 `win32-x64-msvc` | 两端共用 `node_modules`，原生包只属于安装平台 | `launch.sh` / `launch.ps1` / `build-elf.sh` / `build-exe.ps1` / `verify.ps1` 会自动检测并重建 |
 | `vite build` 报 `Unexpected token '' ... is not valid JSON` | 某个 `package.json` 被写入了 UTF-8 BOM | JSON 文件必须**不带 BOM**（用编辑器「UTF-8 无 BOM」保存） |
 | `.ps1` 脚本报「字符串缺少终止符」/ 中文变乱码 | Windows PowerShell 5.1 读取无 BOM 的 UTF-8 会按 ANSI 解码 | `scripts/*.ps1` 必须**保留 UTF-8 BOM**；改完用 `powershell -File scripts/verify.ps1` 复跑确认 |
 | `launch.bat` 里出现中文变乱码 | `.bat` 由 cmd.exe 按控制台代码页解析 | **`.bat` 只写 ASCII**，所有中文提示放在 `scripts/launch.ps1`（UTF-8 BOM）里 |

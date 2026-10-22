@@ -42,6 +42,28 @@
 * **Logo 同步为 Favicon**：两个前端启动时读取站点配置，把配置的图片 Logo 设为浏览器
   网站图标；HTML 内置一个「T」图标作为加载前与未配置图片时的回退，避免请求
   不存在的 `/favicon.ico`。
+* **公网侧栏可拉伸**：仿冒态势页的左侧菜单新增拖拽手柄，支持指针拖动、方向键微调、
+  双击复位；宽度写入独立的 `localStorage` 键，与管理后台互不影响。
+* **Logo 支持 Windows 绝对路径**：`logo.image` 现在支持 `D:\...` 这类绝对路径
+  （JSON 中反斜杠写 `\\`，也可用 `/`）；相对路径仍锚定配置目录并禁止 `../` 越界。
+* **exe 自定义图标与资源**：`build-exe.ps1` 检测到项目根目录 `img/logo.ico` 时自动传给
+  PyInstaller 作为 `TrueSight.exe` 的图标，并在构建输出中说明是否启用；根目录 `img/`
+  会与 `truesight.config.json` 一起复制到产物旁，保证相对路径 Logo 正常显示。
+* **Linux 自包含 ELF**：新增 `scripts/build-elf.sh`，在 Linux / WSL2 中产出
+  `dist/linux/TrueSight`（onefile，不依赖目标机 Python/Node），支持 `--skip-frontend`；
+  默认使用 Linux 专用 `server/.venv-linux`，不再覆盖 Windows 的 `server/.venv`，
+  也可用 `TRUESIGHT_BUILD_VENV` 显式指定构建环境；非 Linux 环境会明确拒绝。
+  构建后会把 `truesight.config.json` 与 `img/` 复制到 ELF 旁。
+* **文档体系扩充**：新增 [STATUS](docs/STATUS.md)（现状/边界/改进清单）、
+  [ALGORITHMS](docs/ALGORITHMS.md)（算法与公式）、[FLOWS](docs/FLOWS.md)
+  （看得见与看不见的全流程）、[INNOVATIONS](docs/INNOVATIONS.md)
+  （背景/创新/不足），并同步更新文档索引与部署/开发指南。
+* **风险票据明细接口**：新增 `GET /api/v1/goto/inspect`，从签名票据还原目标域名、
+  风险等级、分数、判定依据与所需确认次数，**不重新评估**；票据无效或过期返回
+  `401 ticket_invalid`。前端「拦截提示」页据此展示风险明细，避免二次请求检测链路。
+* **拦截页多步确认**：2 / 3 / 4 级分别要求 1 / 2 / 3 次点击确认，页面显示确认进度；
+  5 级不提供「继续前往」按钮。`POST /api/v1/goto/confirm` 新增 `confirmations` 字段，
+  次数不足时返回 `403 human_verify_required` 并在 `detail` 中给出 `required / received`。
 
 ### 修改
 
@@ -96,6 +118,31 @@
   证据占用与覆盖设置数。
 * **左侧菜单顺序**：统一为「首页 / 名单 / 模型 / 服务 / 日志 / 设置 / 存储 / 检查」，
   公网侧为「仿冒态势 / 提交举报 / 拦截提示」（原「拦截提示页」同步更名）。
+* **goto 生效范围改为「风险等级中等及以上」**：判定不再只看结论字符串，而是按
+  `RiskLevel` 与保护等级共同决定：1 级只提示高危 / 极高（中等及以下放行）；
+  2–5 级从**中等**开始纳入处理，2 / 3 / 4 级分别需要 1 / 2 / 3 次确认，5 级直接拦截；
+  低 / 未知风险继续放行。「无法判定」（超时 / 能力不可用）仍走从严路径。
+* **修复拦截页入口落到仿冒态势**：后端 302 到 `/gate?ticket=…`，而公网前端原先只识别
+  `?view=gate`，用户点开风险链接后看到的是看板而不是风险明细。现在 `/gate`、`/report`
+  两个路径与查询参数都能正确定位，直达链接与收藏夹同样有效。
+* **修复人机验证在保护等级 ≥ 3 时永远失败**：验证主体原先把请求路径算进哈希，
+  而「挑战」与「确认」是两个不同路径，导致主体永远不匹配。现改为只由 **IP + UA**
+  派生；限流指纹仍保留路径维度，两者互不影响。
+* **修复 `build-exe.ps1` 在跨系统虚拟环境下报 `No pyvenv.cfg file`**：此前只判断
+  `Scripts/python.exe` 是否存在，WSL 改写 `server/.venv` 后仍会继续执行并失败。
+  现在复用启动脚本的 `Test-TruesightVenv`（检查 `pyvenv.cfg` 与解释器可用性），
+  无效时自动删除重建；同时 `launch.sh` / `build-elf.sh` 不再删除 Windows 的
+  `server/.venv`，检测到非 Linux 布局时改用 `server/.venv-linux`。
+* **修复 Windows 与 WSL 共用前端依赖导致构建失败**：两端共用一个
+  `frontend/node_modules` 时，Rollup / Esbuild 的原生包只属于安装平台，另一端构建会报
+  `Cannot find module @rollup/rollup-linux-x64-gnu` 或 `win32-x64-msvc`。新增
+  `scripts/frontend-deps.sh` 与 `scripts/frontend-deps.ps1` 双向检测原生包，缺失时
+  自动重建 `node_modules`（Windows 侧按 x64 / ARM64 检查对应原生包）；
+  `launch.sh`、`launch.ps1`、`build-elf.sh`、`build-exe.ps1` 与 `verify.ps1` 全部接入。
+  `verify.ps1` 同时改用仓库内 `.npm-cache`，避免默认 npm 缓存目录不可写导致安装直接失败。
+* **修复快速开始示例在 PowerShell 5.1 下提交 JSON 失败**：`curl.exe -d '{...}'`
+  的引号会被吞掉并返回 `invalid_input`；改用原生 `Invoke-RestMethod`，
+  并补充示例资产 `example.com` 的清理提示。
 
 ## [1.0.0] — 2026-10-22
 

@@ -25,6 +25,7 @@ $python = Join-Path $server ".venv\Scripts\python.exe"
 function Step($name) { Write-Host "==> $name" -ForegroundColor Cyan }
 
 . (Join-Path $PSScriptRoot "venv.ps1")
+. (Join-Path $PSScriptRoot "frontend-deps.ps1")
 
 if (-not (Test-TruesightVenv -VenvPath (Join-Path $server ".venv"))) {
     Write-Host "虚拟环境不存在或不可用：$python" -ForegroundColor Red
@@ -55,6 +56,14 @@ if (-not $SkipFrontend) {
     } else {
         Push-Location $frontend
         try {
+            # 某些环境默认 npm 缓存目录不可写；用仓库内缓存避免权限问题
+            $env:npm_config_cache = Join-Path $frontend ".npm-cache"
+            if (-not (Test-FrontendDepsForWindows -Frontend $frontend)) {
+                Write-Host "检测到其他平台的 node_modules，重建前端依赖…" -ForegroundColor Yellow
+                Reset-FrontendDeps -Frontend $frontend
+                npm install --no-audit --no-fund --include=optional
+                if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            }
             npm run build
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } finally {

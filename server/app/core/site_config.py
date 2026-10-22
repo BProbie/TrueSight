@@ -11,7 +11,9 @@
 * **失败不阻塞**：配置缺失、JSON 损坏、图片不存在都只记录中文降级说明，
   服务照常启动，前端回退到内置字形。
 
-Logo 本地文件只允许位于配置文件所在目录内，避免把任意系统文件读成图片。
+Logo 支持远程 URL、相对路径与绝对路径：相对路径锚定在配置文件所在目录
+且不允许 ``../`` 越界；绝对路径（包括 Windows 的 ``D:\\...``）是部署者的
+显式选择，可以指向任意目录，但仍只接受图片后缀。
 """
 
 from __future__ import annotations
@@ -199,8 +201,8 @@ def _public_base_url(value: Any, warnings: list[str]) -> str:
 def _resolve_logo(image: str, base_dir: Path, warnings: list[str]) -> tuple[Path | None, str]:
     """把 Logo 配置解析为「本地文件或远程 URL」。
 
-    本地路径必须落在配置文件所在目录内；越界、后缀不合法或文件不存在时
-    返回空，让前端走字形回退，而不是读取任意文件。
+    绝对路径允许指向任意位置（Windows 盘符路径也属于此类）；相对路径必须
+    留在配置目录内。后缀不合法或文件不存在时回退字形，而不是让服务报错。
     """
     if not image:
         return None, ""
@@ -209,7 +211,10 @@ def _resolve_logo(image: str, base_dir: Path, warnings: list[str]) -> tuple[Path
 
     base = base_dir.resolve()
     candidate = Path(image)
-    if not candidate.is_absolute():
+    # 绝对路径（例如 Windows 的 D:\...）是部署者的显式选择，允许读取任意位置
+    # 的图片；相对路径仍锚定在配置文件目录内，避免无意的 ../ 越界。
+    explicit_absolute = candidate.is_absolute()
+    if not explicit_absolute:
         candidate = base / candidate
     try:
         resolved = candidate.resolve()
@@ -217,8 +222,8 @@ def _resolve_logo(image: str, base_dir: Path, warnings: list[str]) -> tuple[Path
         warnings.append("Logo 图片路径无法解析，已使用字形回退")
         return None, ""
 
-    if not resolved.is_relative_to(base):
-        warnings.append("Logo 图片必须位于配置文件所在目录内，已使用字形回退")
+    if not explicit_absolute and not resolved.is_relative_to(base):
+        warnings.append("Logo 的相对路径不能离开配置文件所在目录，已使用字形回退")
         return None, ""
     if resolved.suffix.lower() not in ALLOWED_LOGO_SUFFIXES:
         warnings.append("Logo 图片只支持 PNG/JPG/JPEG/WEBP/GIF，已使用字形回退")

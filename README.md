@@ -4,7 +4,7 @@
 并把「发现 → 研判 → 取证 → 处置」串成一条**可解释、可降级、隐私最小化**的本地流水线。
 
 ![version](https://img.shields.io/badge/version-1.0.0-blue)
-![tests](https://img.shields.io/badge/tests-1111%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-1116%20passed-brightgreen)
 ![lint](https://img.shields.io/badge/ruff-clean-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
@@ -39,7 +39,7 @@ powershell -File scripts/run.ps1 -BuildFrontend   # ② 构建前端并启动
 
 | 字段 | 作用 |
 | --- | --- |
-| `logo.image` | 图片 Logo 与 Favicon：http(s) 地址，或相对仓库根目录的 PNG/JPG/JPEG/WEBP/GIF（远程地址由访客浏览器直接加载） |
+| `logo.image` | 图片 Logo 与 Favicon：http(s) 地址、相对路径，或绝对路径（含 Windows `D:\\Work\\...\\logo.jpg`；JSON 里反斜杠要写 `\\`）。仅支持 PNG/JPG/JPEG/WEBP/GIF；远程地址由访客浏览器直接加载 |
 | `logo.fallback_glyph` / `fallback_letter` | 图片不可用时依次回退的字形与字母 |
 | `server.mode` / `host` / `port` | 一键启动的默认模式、监听地址与端口 |
 | `public.base_url` | 对外访问地址（goto 中转与举报结果页） |
@@ -65,7 +65,10 @@ powershell -File scripts/run.ps1 -BuildFrontend   # ② 构建前端并启动
 curl.exe -s http://127.0.0.1:8000/healthz
 
 # ② 把自己的资产登记为受保护资产（自动进入白名单，立即生效）
-curl.exe -s -X POST http://127.0.0.1:8000/api/v1/admin/assets -H "Content-Type: application/json" -d '{\"value\":\"example.com\",\"label\":\"示例站点\"}'
+#    PowerShell 5.1 对 curl.exe 的引号转义不稳定，这里用原生 Invoke-RestMethod
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/v1/admin/assets `
+  -ContentType 'application/json; charset=utf-8' `
+  -Body '{"value":"example.com","label":"示例站点"}'
 
 # ③ 判定「自家域名」的外链 → 应直接放行（action=allow，reason_code=whitelisted）
 curl.exe -s "http://127.0.0.1:8000/api/v1/goto?to=https%3A%2F%2Fexample.com%2Fnews&format=json"
@@ -77,6 +80,8 @@ curl.exe -s "http://127.0.0.1:8000/api/v1/goto?to=http%3A%2F%2F127.0.0.1%2F&form
 curl.exe -s "http://127.0.0.1:8000/api/v1/dashboard?days=7"
 ```
 
+> 验证完成后，可在管理后台「名单」页删除示例资产 `example.com`（删除需二次确认）。
+
 > **两个必须知道的边界**（都是刻意设计，不是缺陷）：
 > 1. **不可解析的域名会被 SSRF 策略拒绝**（fail-closed）——所以不要拿 `xxx-not-exist.top`
 >    这类不存在的域名试判定，会得到 `blocked_ssrf`；
@@ -87,7 +92,7 @@ curl.exe -s "http://127.0.0.1:8000/api/v1/dashboard?days=7"
 <http://127.0.0.1:8000/admin/> → 「名单」加一个品牌资产 → 「服务」页点「立即执行」跑一轮扫描
 → 「日志」页看命中详情与报告。完整演示脚本见 [docs/FAQ.md 第十二节](docs/FAQ.md#十二怎么演示最省事)。
 
-**跑一遍质量门禁**（与 CI 同款：静态检查 + 1111 项测试 + 前端构建）：
+**跑一遍质量门禁**（与 CI 同款：静态检查 + 1116 项测试 + 前端构建）：
 
 ```powershell
 powershell -File scripts/verify.ps1
@@ -100,20 +105,27 @@ powershell -File scripts/verify.ps1
 
 ## 零环境运行：独立可执行文件
 
-最终用户不需要安装 Python 或 Node。构建一次，分发一个文件：
+最终用户不需要安装 Python 或 Node。按平台构建一次，分发一个文件：
 
 ```powershell
 powershell -File scripts/build-exe.ps1
 # 产物：dist/TrueSight.exe（已内置 Python 运行时与两个前端页面）
 ```
 
-* **构建机**需要 Python 3.12 + Node 20；脚本会复用 `server/.venv`，首次自动安装 PyInstaller；
-* **目标机**不需要 Python、Node、数据库或任何运行库，双击即可启动并自动打开浏览器；
-* 首次运行会在 exe 旁创建 `data/`（SQLite、证据、日志都写在这里），请把 exe 放在可写目录；
-* 配置：在 exe 旁放 `.env`（参考 `server/.env.example`），或运行
-  `TrueSight.exe --port 8010 --mode public --no-browser`；
-* 可执行文件按平台构建（Windows 产出 `.exe`），体积较大，已在 `.gitignore` 中忽略；
-* 升级只需替换 exe，`data/` 与 `.env` 会保留。
+```bash
+bash scripts/build-elf.sh
+# 产物：dist/linux/TrueSight（ELF 64-bit；需在 Linux / WSL2 中构建）
+```
+
+* **构建机**需要 Python 3.12 + Node 20；Windows 复用 `server/.venv`，Linux 使用
+  `server/.venv-linux`（两个平台互不覆盖），首次自动安装 PyInstaller；
+* **目标机**不需要 Python、Node、数据库或任何运行库；Windows 双击即可，Linux 直接 `./TrueSight`；
+* 首次运行会在可执行文件旁创建 `data/`（SQLite、证据、日志都写在这里），请放在可写目录；
+* 根目录存在 `img/logo.ico` 时，Windows 构建会自动把它设为 exe 图标；
+* 配置：可执行文件旁的 `truesight.config.json`（Logo/公网/Host）与 `.env`（密钥/开关），
+  也可用 `--port 8010 --mode public --no-browser` 覆盖；
+* 可执行文件按平台构建，体积较大，`dist/` 已在 `.gitignore` 中忽略；
+* 升级只需替换可执行文件，`data/`、`.env` 与 `truesight.config.json` 会保留。
 
 详细说明见 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#三独立可执行文件便携分发)。
 
@@ -126,8 +138,9 @@ powershell -File scripts/build-exe.ps1
 
 ```
 官网外链 ──改写──▶ /api/v1/goto?to=…  ──┬─ 放行 ──▶ 302 直达目标（用户无感）
-                                        ├─ 可疑 ──▶ /gate 提示页（一次性票据 + 人机验证）
-                                        └─ 危险 ──▶ 按保护等级拦截，并自动取证留痕
+                                        ├─ 中等及以上 ──▶ /gate 提示页
+                                        │    （风险明细 + 1/2/3 次确认；5 级直接拦截）
+                                        └─ 无法判定从严 ──▶ 按保护等级降级 / 拦截
 ```
 
 三条设计主线决定了它的一切取舍：
@@ -172,14 +185,14 @@ server/        FastAPI 服务端（单代码库双模式：local 全功能 / pub
   app/api/       路由（public 一组 / local 管理后台一组）
   app/scheduler/ 周期任务编排与调度接线
   app/web.py     前端静态产物挂载
-  tests/         1111 项测试（与 app 结构镜像）
+  tests/         1116 项测试（与 app 结构镜像）
 frontend/      Vue 3 双前端（npm workspaces + Vite + TS）
   apps/web-client/     公网侧：仿冒态势 / 提交举报 / 拦截提示
   apps/admin-console/  本地管理后台：八页（含存储与检查）
   packages/shared/     共用的 API 客户端、类型契约、中文标签映射
 deploy/        Dockerfile（多阶段）· docker-compose · nginx 示例 · 部署清单
 scripts/       bootstrap.ps1 · run.ps1 · verify.ps1（PowerShell，跨版本可用）
-docs/          架构 / 检测 / 接口 / 数据与隐私 / 开发 / 部署 / FAQ
+docs/          架构 / 检测 / 现状 / 算法 / 全流程 / 创新点 / 接口 / 数据与隐私 / 开发 / 部署 / FAQ
 ```
 
 ---
@@ -191,10 +204,14 @@ docs/          架构 / 检测 / 接口 / 数据与隐私 / 开发 / 部署 / FA
 | 5 分钟跑起来 | 本页「快速开始」 |
 | 看懂整体怎么运作 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | 搞清检测能力与评分怎么标定 | [docs/DETECTION.md](docs/DETECTION.md) |
+| 知道现在有什么、哪些没做、边界在哪 | [docs/STATUS.md](docs/STATUS.md) |
+| 看懂算法公式与标定逻辑 | [docs/ALGORITHMS.md](docs/ALGORITHMS.md) |
+| 看清看得见与看不见的全流程 | [docs/FLOWS.md](docs/FLOWS.md) |
+| 了解背景、创新点与不足 | [docs/INNOVATIONS.md](docs/INNOVATIONS.md) |
 | 调用接口 / 联调前端 | [docs/API.md](docs/API.md) |
 | 了解数据怎么存、隐私怎么保 | [docs/DATA-AND-PRIVACY.md](docs/DATA-AND-PRIVACY.md) |
 | 上手改代码、加一个检测能力 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) |
-| 部署到服务器 / 接入自有站点 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) |
+| 部署到服务器 / 制作 Windows/Linux 可执行文件 | [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) |
 | 准备**答辩**、回应追问 | [docs/FAQ.md](docs/FAQ.md) ← 建议先看这一篇 |
 | 全部文档索引 | [docs/README.md](docs/README.md) |
 
@@ -204,7 +221,7 @@ docs/          架构 / 检测 / 接口 / 数据与隐私 / 开发 / 部署 / FA
 
 | 约束 | 守门方式 |
 | --- | --- |
-| 每个模块先有全绿测试才进下一个模块 | 1111 项测试；`scripts/verify.ps1` 一键复现 |
+| 每个模块先有全绿测试才进下一个模块 | 1116 项测试；`scripts/verify.ps1` 一键复现 |
 | 测试绝不访问真实网络 | 注入假抓取器 / 假证书检查器 / 假简历源，或用 `respx` 打桩 |
 | 外部失败归一化为项目错误类型 | `app/core/errors.py`；上层不认识 httpx/sqlalchemy 异常 |
 | 降级必须可见 | 计划内能力必然落在 executed ∪ skipped（有专门用例） |

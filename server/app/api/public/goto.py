@@ -28,12 +28,19 @@ from urllib.parse import quote
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 
-from app.api.deps import ClientKeyDep, GotoServiceDep, SettingsDep, wants_json
+from app.api.deps import (
+    ClientKeyDep,
+    ClientSubjectDep,
+    GotoServiceDep,
+    SettingsDep,
+    wants_json,
+)
 from app.core.errors import MissingParameterError
 from app.schemas.goto import (
     GotoConfirmRequest,
     GotoDecisionResponse,
     GotoFollowResponse,
+    GotoInspectResponse,
     HumanChallengeResponse,
 )
 from app.services.goto import GotoDecision
@@ -52,6 +59,8 @@ def _to_response(decision: GotoDecision) -> GotoDecisionResponse:
         needs_gate=decision.needs_gate,
         ticket=decision.ticket,
         assessment=decision.assessment.summary() if decision.assessment else None,
+        risk_level=decision.risk_level.value,
+        confirmations_required=decision.confirmations_required,
     )
 
 
@@ -94,13 +103,26 @@ async def goto(
 async def goto_challenge(
     service: GotoServiceDep,
     settings: SettingsDep,
-    client_key: ClientKeyDep,
+    client_subject: ClientSubjectDep,
 ) -> HumanChallengeResponse:
     """签发一个与人机验证主体绑定的挑战票据。"""
     return HumanChallengeResponse(
-        challenge=service.issue_human_challenge(client_key),
+        challenge=service.issue_human_challenge(client_subject),
         ttl_seconds=settings.goto.ticket_ttl_seconds,
     )
+
+
+@router.get(
+    "/api/v1/goto/inspect",
+    response_model=GotoInspectResponse,
+    summary="查看风险票据的明细",
+)
+async def goto_inspect(
+    service: GotoServiceDep,
+    ticket: Annotated[str, Query(min_length=1, description="由 /goto 签发的票据")],
+) -> GotoInspectResponse:
+    """返回确认页需要展示的风险等级、分数与依据（不重新评估）。"""
+    return GotoInspectResponse.model_validate(service.inspect_ticket(ticket))
 
 
 @router.post(
@@ -111,13 +133,17 @@ async def goto_challenge(
 async def goto_confirm(
     payload: GotoConfirmRequest,
     service: GotoServiceDep,
-    client_key: ClientKeyDep,
+    client_subject: ClientSubjectDep,
 ) -> GotoFollowResponse:
     """校验票据（与可选的人机验证）并返回最终结果。"""
     verified_human = bool(payload.human_token) and service.security.human.verify(
-        payload.human_token or "", client_key
+        payload.human_token or "", client_subject
     )
-    decision = service.resume(ticket=payload.ticket, verified_human=verified_human)
+    decision = service.resume(
+        ticket=payload.ticket,
+        verified_human=verified_human,
+        confirmations=payload.confirmations,
+    )
     return GotoFollowResponse(
         action=decision.action,
         allowed=decision.passed,

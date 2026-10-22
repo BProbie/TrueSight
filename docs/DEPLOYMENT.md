@@ -69,13 +69,38 @@ Python 3.12 + Node 20 与网络。
 
 * 首次运行会在 **exe 旁边**创建 `data/`；数据库、证据、日志都写在这里，重启不丢；
 * 可在 exe 旁放置 `.env`（参考 `server/.env.example`）配置端口、主密钥等；
-* 升级时替换 exe 即可，`data/` 与 `.env` 保留。
+* `truesight.config.json` 会被复制到 exe 旁，用于 Logo/Favicon、公网地址、允许 Host；
+* 项目根目录的 `img/` 会一并复制到产物旁（相对路径 Logo 才能正常显示）；
+* 若项目根目录存在 `img/logo.ico`，构建时自动作为 exe 图标；
+* 升级时替换 exe 即可，`data/`、`.env` 与 `truesight.config.json` 保留。
 
-注意事项：
+**Linux 自包含 ELF**（在 Linux / WSL2 中构建）：
+
+```bash
+bash scripts/build-elf.sh                  # 构建前端 + dist/linux/TrueSight
+bash scripts/build-elf.sh --skip-frontend  # 复用已构建前端
+# 默认使用 Linux 专用 server/.venv-linux，不会碰 Windows 的 server/.venv；
+# 也可显式指定其他构建环境：
+TRUESIGHT_BUILD_VENV=/tmp/truesight-build-venv bash scripts/build-elf.sh --skip-frontend
+```
+
+产物是 `dist/linux/TrueSight`（约 35 MB，ELF 64-bit），目标机不需要 Python / Node。
+运行：
+
+```bash
+cd dist/linux
+./TrueSight --no-browser             # local 模式，127.0.0.1:8000
+./TrueSight --port 8010 --mode public
+```
+
+注意：PyInstaller **不能从 Windows/macOS 交叉编译 Linux ELF**；脚本会先检查
+`uname -s`，在非 Linux 环境直接给出错误提示。WSL2 是最省事的 Windows 构建方式。
+
+通用注意事项：
 
 * PyInstaller **不能跨平台编译**：Windows 产出 `.exe`，Linux / macOS 需在对应系统上构建；
 * onefile 每次启动会解压到临时目录，首次启动略慢；个别杀毒软件可能误报，需加白名单；
-* 体积较大，`*.exe` 与 `dist/` 已写入 `.gitignore`，不要提交到仓库；
+* 体积较大，`dist/` 已写入 `.gitignore`，不要提交到仓库；
 * 若放在只读目录（如 `Program Files`），数据目录创建会失败，请放到用户可写目录。
 
 ## 四、容器编排

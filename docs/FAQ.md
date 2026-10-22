@@ -104,7 +104,7 @@
 
 ## 十一、怎么证明它「真的能跑」？
 
-* 后端 **1111 项测试**全绿、静态检查全清（`powershell -File scripts/verify.ps1` 一键复现）；
+* 后端 **1116 项测试**全绿、静态检查全清（`powershell -File scripts/verify.ps1` 一键复现）；
 * 引擎部分测试**全部离线**：假抓取器 / 假证书检查器 / 假简历源 / `respx` 打桩，
   没有网络也能跑出完整结论；
 * 前端构建产物已用浏览器逐页验证（八页均可渲染、统计数字与接口一致、无控制台报错）；
@@ -126,7 +126,9 @@ launch.bat                 # 一键启动（首次运行自动装环境，随后
      点「确认仿冒」 → 条目移入「确认仿冒」视图并生成 dry-run 举报留痕（不对外发送）；
    * 「举报投稿」页签可对投稿「确认仿冒 / 排除」，采纳时会同步确认关联命中；
    * 「模型」页填一个供应商密钥 → 「重新装配」→ 报告立刻从模板升级为大模型生成；
-3. 「设置」页把保护等级从 2 调到 3 → 再访问 `/api/v1/goto?to=…&format=json`，观察动作从「提示」变「拦截」。
+3. 「设置」页把保护等级从 2 调到 3 → 再访问 `/api/v1/goto?to=…&format=json`：
+   中等及以上风险仍走确认页，但确认次数从 1 次变为 2 次且需要人机验证；
+   调到 5 级才会直接拦截。
 
 **整个过程不需要任何外部账号**（模型那一步可选），很适合现场答辩。
 
@@ -136,10 +138,14 @@ launch.bat                 # 一键启动（首次运行自动装环境，随后
 里的 `home` 改成 `/usr/bin`，而 Windows 的 `Scripts/python.exe` 还在，启动脚本
 误以为环境可用，于是拿一个指向 Linux 路径的解释器去启动。
 
-现在不需要手动删目录：`launch.ps1` / `bootstrap.ps1` 会检查 `pyvenv.cfg` 是否
-指向 POSIX 路径并真实启动一次解释器；发现是 WSL/Linux 创建的 venv 就自动删除、
-用 Windows 的 Python 3.12 重建。反过来，`launch.sh` 也会删除 Windows 创建的
-（没有 `bin/python` 的）venv。虚拟环境不包含业务数据，重建不会影响命中、证据或设置。
+现在不需要手动删目录：`launch.ps1` / `bootstrap.ps1` / `build-exe.ps1` 会检查
+`pyvenv.cfg` 是否指向 POSIX 路径并真实启动一次解释器；发现是 WSL/Linux 创建的 venv
+就自动删除、用 Windows 的 Python 3.12 重建。
+
+反过来，Linux 侧不再删除 Windows 的 `server/.venv`：`launch.sh` 与 `build-elf.sh`
+检测到它没有 `bin/python` 时，会自动改用 Linux 专用 `server/.venv-linux`。
+两个平台的环境互不覆盖，可以随时来回切换。虚拟环境不包含业务数据，
+重建不会影响命中、证据或设置。
 
 另外，根目录的 `truesight.config.json` 可以集中配置图片 Logo、端口、公网地址、
 允许的 Host 与看板默认天数；命令行和环境变量仍可临时覆盖，详见

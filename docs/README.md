@@ -1,7 +1,7 @@
 # TrueSight / 明鉴 · 文档索引
 
 这份文档集的目标是：**不用读源码，也能把项目讲清楚、跑起来、改得动**。
-按「你想干什么」选入口：
+按「你想干什么」选入口；读完还想知道「现在到哪一步了」，直接看 [STATUS](STATUS.md)。
 
 | 我想… | 去看 | 大概需要 |
 | --- | --- | --- |
@@ -9,10 +9,14 @@
 | 5 分钟把它跑起来 | [README 快速开始](../README.md) | 5 分钟 |
 | 看懂它整体怎么运作 | [ARCHITECTURE.md](ARCHITECTURE.md) | 15 分钟 |
 | 搞清检测能力与评分怎么定 | [DETECTION.md](DETECTION.md) | 20 分钟 |
+| **知道现在有什么、哪些没做、边界在哪** | [STATUS.md](STATUS.md) | 10 分钟 |
+| **看懂算法公式与标定逻辑** | [ALGORITHMS.md](ALGORITHMS.md) | 20 分钟 |
+| **看清看得见与看不见的全流程** | [FLOWS.md](FLOWS.md) | 15 分钟 |
+| **了解背景、创新点与不足** | [INNOVATIONS.md](INNOVATIONS.md) | 10 分钟 |
 | 调用接口 / 联调前端 | [API.md](API.md) | 15 分钟 |
 | 了解数据怎么存、隐私怎么保 | [DATA-AND-PRIVACY.md](DATA-AND-PRIVACY.md) | 15 分钟 |
 | 上手改代码 / 加一个能力 | [DEVELOPMENT.md](DEVELOPMENT.md) | 20 分钟 |
-| 部署到服务器 / 接入自有站点 | [DEPLOYMENT.md](DEPLOYMENT.md) | 15 分钟 |
+| 部署到服务器 / 制作 Windows/Linux 可执行文件 | [DEPLOYMENT.md](DEPLOYMENT.md) | 15 分钟 |
 | 准备答辩 / 回应追问 | [FAQ.md](FAQ.md) | 10 分钟 |
 | 让 AI 编码代理接手这个仓库 | [AGENTS.md](../AGENTS.md) | 5 分钟 |
 
@@ -33,4 +37,4 @@
 * 所有文档与代码注释使用中文；术语首次出现时给出英文原词（便于检索官方资料）；
 * 每个「设计决定」都写清**为什么**，不只写「是什么」——因为答辩与交接时被问的都是为什么；
 * 明确区分「**已实现**」与「**明确降级/未实现**」：后者不是缺陷隐瞒，而是方案里的分级策略
-  （见 [FAQ](FAQ.md#哪些是明确降级而不是没做))。
+  （见 [FAQ](FAQ.md#六哪些是明确降级而不是没做)）。

@@ -100,6 +100,20 @@ def get_client_key(request: Request, context: ContextDep) -> str:
 ClientKeyDep = Annotated[str, Depends(get_client_key)]
 
 
+def get_client_subject(request: Request, context: ContextDep) -> str:
+    """人机验证主体：只取 IP + UA，**不含请求路径**。
+
+    为什么不能复用 ``get_client_key``：挑战接口与确认接口的路径不同，
+    若把 path 算进主体，用户永远无法通过人机验证（这是一个真实踩过的坑）。
+    """
+    client_host = request.client.host if request.client else "unknown"
+    user_agent = request.headers.get("user-agent", "")
+    return context.security.client_key(client_host, user_agent)
+
+
+ClientSubjectDep = Annotated[str, Depends(get_client_subject)]
+
+
 def wants_json(request: Request, format_param: str | None) -> bool:
     """判断调用方是否要 JSON 而非 302 跳转。
 

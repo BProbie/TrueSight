@@ -40,6 +40,8 @@ function Warn($text) { Write-Host "!! $text" -ForegroundColor Yellow }
 
 # 虚拟环境可能由 WSL/Linux 创建；Windows 不能复用，需要识别并重建。
 . (Join-Path $PSScriptRoot "venv.ps1")
+# 前端 node_modules 也可能被 WSL 重建；缺少 Windows 原生包时需要重装。
+. (Join-Path $PSScriptRoot "frontend-deps.ps1")
 
 # -- 0) 根配置：命令行 > 环境变量 > truesight.config.json > 内置默认 ----------
 function Read-RootConfig {
@@ -173,6 +175,11 @@ if ($needBuild -and -not $NoBuild) {
             $needInstall = -not (Test-Path $nodeModules)
             if (-not $needInstall -and (Test-Path $lockFile)) {
                 $needInstall = (Get-Item $lockFile).LastWriteTime -gt (Get-Item $nodeModules).LastWriteTime
+            }
+            if (-not $needInstall -and -not (Test-FrontendDepsForWindows -Frontend $frontend)) {
+                Warn "检测到前端依赖来自其他平台（缺少 Windows 原生包），将重建 node_modules"
+                Reset-FrontendDeps -Frontend $frontend
+                $needInstall = $true
             }
             if ($needInstall) {
                 npm install --no-audit --no-fund

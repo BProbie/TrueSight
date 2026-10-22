@@ -31,11 +31,23 @@ $frontend = Join-Path $root "frontend"
 $python = Join-Path $server ".venv\Scripts\python.exe"
 $entry = Join-Path $server "run_server.py"
 
+# 与 WSL 交替使用时，node_modules 可能只有 Linux 原生包。
+. (Join-Path $PSScriptRoot "frontend-deps.ps1")
+# 虚拟环境也可能是 WSL/Linux 创建的（缺少 pyvenv.cfg 或 home 指向 POSIX 路径）。
+. (Join-Path $PSScriptRoot "venv.ps1")
+
 Write-Host "==> 检查构建环境" -ForegroundColor Cyan
-if (-not (Test-Path $python)) {
-    Write-Host "未找到虚拟环境，先执行 scripts/bootstrap.ps1 ..." -ForegroundColor Yellow
+$venvPath = Join-Path $server ".venv"
+if (-not (Test-TruesightVenv -VenvPath $venvPath)) {
+    Write-Host "虚拟环境缺失或由其他系统创建，正在重建 ..." -ForegroundColor Yellow
+    if (Test-Path $venvPath) {
+        Remove-Item -Recurse -Force $venvPath
+    }
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "bootstrap.ps1")
     if ($LASTEXITCODE -ne 0) { throw "环境准备失败" }
+    if (-not (Test-TruesightVenv -VenvPath $venvPath)) {
+        throw "虚拟环境重建后仍不可用：$python"
+    }
 }
 if (-not (Get-Command npm -ErrorAction SilentlyContinue)) {
     throw "未找到 npm。请安装 Node 20+（仅构建阶段需要；运行 exe 不需要）。"
@@ -54,6 +66,12 @@ if (-not $SkipFrontend) {
     Push-Location $frontend
     try {
         $env:npm_config_cache = Join-Path $frontend ".npm-cache"
+        if (-not (Test-FrontendDepsForWindows -Frontend $frontend)) {
+            Write-Host "==> 重建前端依赖（检测到其他平台的 node_modules）" -ForegroundColor Yellow
+            Reset-FrontendDeps -Frontend $frontend
+            npm install --no-audit --no-fund --include=optional
+            if ($LASTEXITCODE -ne 0) { throw "前端依赖安装失败" }
+        }
         npm run build
         if ($LASTEXITCODE -ne 0) { throw "前端构建失败" }
     } finally {
@@ -67,6 +85,14 @@ foreach ($dist in @($webDist, $adminDist)) {
     if (-not (Test-Path (Join-Path $dist "index.html"))) {
         throw "缺少前端产物：$dist。请先执行 npm run build，或去掉 -SkipFrontend。"
     }
+}
+
+# 可选：项目根目录的 img/logo.ico 作为 exe 图标（Windows 资源管理器/快捷方式显示）。
+$iconPath = Join-Path $root "img\logo.ico"
+if (Test-Path $iconPath) {
+    Write-Host "==> 使用自定义 exe 图标：img\logo.ico" -ForegroundColor Cyan
+} else {
+    Write-Host "==> 未找到 img\logo.ico，使用默认图标" -ForegroundColor DarkGray
 }
 
 $distPath = Join-Path $root $OutputDir
@@ -92,9 +118,12 @@ $pyInstallerArgs = @(
     "--collect-submodules", "apscheduler",
     "--hidden-import", "sqlalchemy.dialects.sqlite.pysqlite",
     "--add-data", "$webDist;frontend/apps/web-client/dist",
-    "--add-data", "$adminDist;frontend/apps/admin-console/dist",
-    $entry
+    "--add-data", "$adminDist;frontend/apps/admin-console/dist"
 )
+if (Test-Path $iconPath) {
+    $pyInstallerArgs += @("--icon", $iconPath)
+}
+$pyInstallerArgs += $entry
 & $python @pyInstallerArgs
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller 打包失败" }
 
@@ -106,6 +135,13 @@ $sizeMb = [math]::Round((Get-Item $exe).Length / 1MB, 1)
 $configSource = Join-Path $root "truesight.config.json"
 if (Test-Path $configSource) {
     Copy-Item $configSource (Join-Path $distPath "truesight.config.json") -Force
+}
+# 相对路径 Logo（例如 ./img/logo.jpg）需要连同图片目录一起分发。
+$imgSource = Join-Path $root "img"
+if (Test-Path $imgSource) {
+    $imgTarget = Join-Path $distPath "img"
+    if (Test-Path $imgTarget) { Remove-Item -Recurse -Force $imgTarget }
+    Copy-Item $imgSource $imgTarget -Recurse -Force
 }
 
 Write-Host ""

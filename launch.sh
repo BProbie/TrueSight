@@ -15,7 +15,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SERVER="$ROOT/server"
 FRONTEND="$ROOT/frontend"
+# shellcheck source=scripts/frontend-deps.sh
+. "$ROOT/scripts/frontend-deps.sh"
+# 与 Windows 共用仓库时，server/.venv 可能是 Windows 创建的（没有 bin/python）。
+# 不删除它，改用 Linux 专用 server/.venv-linux，避免破坏另一平台的运行环境。
 VENV="$SERVER/.venv"
+if [ -d "$VENV" ] && [ ! -x "$VENV/bin/python" ]; then
+    VENV="$SERVER/.venv-linux"
+fi
 PYTHON="$VENV/bin/python"
 
 CONFIG_FILE="$ROOT/truesight.config.json"
@@ -81,10 +88,10 @@ echo "  公网地址：$PUBLIC_BASE_URL"
 echo ""
 
 # -- 1) 环境 ----------------------------------------------------------------
-# Windows 创建的 .venv 没有 bin/python；直接用 python3 -m venv 复用它只会
-# 留下混合目录，因此先删除再重建（虚拟环境可随时重建，不包含业务数据）。
+# Linux 虚拟环境自身损坏（例如安装中断）时重建；Windows 的 server/.venv
+# 已在上面被排除，不会被删除。
 if [ -d "$VENV" ] && [ ! -x "$PYTHON" ]; then
-    warn "检测到非 Linux 虚拟环境（可能是 Windows 创建的），将删除并重建"
+    warn "Linux 虚拟环境不可用，将重建：$VENV"
     rm -rf "$VENV"
 fi
 
@@ -95,6 +102,11 @@ if [ ! -x "$PYTHON" ]; then
         exit 1
     fi
     "$PY_BIN" -m venv "$VENV"
+    "$PYTHON" -m pip install --upgrade pip
+    ( cd "$SERVER" && "$PYTHON" -m pip install -e ".[dev]" )
+elif ! "$PYTHON" -c "import fastapi" >/dev/null 2>&1; then
+    # 上次安装中断会留下「只有解释器、没有依赖」的半成品环境。
+    warn "Linux 虚拟环境缺少依赖，正在补齐安装"
     "$PYTHON" -m pip install --upgrade pip
     ( cd "$SERVER" && "$PYTHON" -m pip install -e ".[dev]" )
 else
@@ -111,7 +123,8 @@ fi
 if [ ! -f "$FRONTEND/apps/web-client/dist/index.html" ]; then
     if command -v npm >/dev/null 2>&1; then
         info "构建前端页面（首次运行需要一两分钟）"
-        if ( cd "$FRONTEND" && npm install --no-audit --no-fund && npm run build ); then
+        ensure_frontend_deps "$FRONTEND"
+        if ( cd "$FRONTEND" && npm run build ); then
             :
         else
             warn "前端构建失败：页面不可用，但接口与检测能力不受影响"

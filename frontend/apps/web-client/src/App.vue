@@ -30,10 +30,23 @@ const tabs: { key: TabKey; label: string; hint: string }[] = [
   { key: 'gate', label: '拦截提示', hint: '风险确认' },
 ];
 
-/** 支持 `?view=report` 直接定位到某一页（拦截页就是靠它跳过来的）。 */
-const initial = new URLSearchParams(globalThis.location?.search ?? '').get('view');
+/**
+ * 直接定位到某一页，两条入口都要认：
+ * * 路径：`/gate`、`/report`（后端 302 与收藏夹走这里）；
+ * * 查询：`?view=gate`、`?view=report`（兼容旧链接与显式指定）。
+ *
+ * 只认查询参数会让 `/gate?ticket=…` 落到「仿冒态势」，用户看不到风险明细。
+ */
+const initialView = new URLSearchParams(globalThis.location?.search ?? '').get('view');
+const initialPath = globalThis.location?.pathname ?? '/';
 const active = ref<TabKey>(
-  initial === 'report' || initial === 'gate' ? (initial as TabKey) : 'dashboard',
+  initialView === 'report' || initialView === 'gate'
+    ? (initialView as TabKey)
+    : initialPath.startsWith('/gate')
+      ? 'gate'
+      : initialPath.startsWith('/report')
+        ? 'report'
+        : 'dashboard',
 );
 
 const activeLabel = computed(() => tabs.find((tab) => tab.key === active.value)?.label ?? '');
@@ -42,6 +55,70 @@ const activeHint = computed(() => tabs.find((tab) => tab.key === active.value)?.
 const dashboardRef = ref<InstanceType<typeof DashboardView> | null>(null);
 const refreshing = ref(false);
 const logoFlash = ref(false);
+
+// -- 侧栏宽度（与管理后台同款：拖拽 / 键盘 / 双击复位 / 本地记忆） --------
+
+const DEFAULT_SIDEBAR_WIDTH = 244;
+const MIN_SIDEBAR_WIDTH = 200;
+const MAX_SIDEBAR_WIDTH = 420;
+//: 与管理后台分开存储：两个入口可以各自使用不同的阅读宽度。
+const SIDEBAR_WIDTH_KEY = 'truesight.web.sidebarWidth';
+
+function clampSidebarWidth(value: number): number {
+  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, Math.round(value)));
+}
+
+function loadSidebarWidth(): number {
+  try {
+    const raw = globalThis.localStorage?.getItem(SIDEBAR_WIDTH_KEY);
+    const value = Number(raw);
+    if (Number.isFinite(value) && value > 0) return clampSidebarWidth(value);
+  } catch {
+    // 读不到就使用默认宽度，不影响使用。
+  }
+  return DEFAULT_SIDEBAR_WIDTH;
+}
+
+const sidebarWidth = ref(loadSidebarWidth());
+
+function persistSidebarWidth() {
+  try {
+    globalThis.localStorage?.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth.value));
+  } catch {
+    // 存不住宽度不是错误。
+  }
+}
+
+/** 指针拖拽：只监听本次拖拽期间的事件，结束后立刻释放。 */
+function startResize(event: PointerEvent) {
+  if (globalThis.matchMedia?.('(max-width: 900px)').matches) return;
+  const startX = event.clientX;
+  const startWidth = sidebarWidth.value;
+  document.body.classList.add('resizing');
+
+  const onMove = (moveEvent: PointerEvent) => {
+    sidebarWidth.value = clampSidebarWidth(startWidth + moveEvent.clientX - startX);
+  };
+  const onEnd = () => {
+    document.body.classList.remove('resizing');
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onEnd);
+    persistSidebarWidth();
+  };
+
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onEnd);
+}
+
+function resetSidebarWidth() {
+  sidebarWidth.value = DEFAULT_SIDEBAR_WIDTH;
+  persistSidebarWidth();
+}
+
+function nudgeSidebarWidth(delta: number) {
+  sidebarWidth.value = clampSidebarWidth(sidebarWidth.value + delta);
+  persistSidebarWidth();
+}
 
 /**
  * 三个页面用 KeepAlive 缓存：切换菜单时统计窗口（7/30/90 天）、举报表单
@@ -111,7 +188,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="admin-shell" :style="{ '--sidebar-width': '244px' }">
+  <div class="admin-shell" :style="{ '--sidebar-width': `${sidebarWidth}px` }">
     <aside class="admin-sidebar">
       <button
         class="brand"
@@ -190,6 +267,22 @@ onUnmounted(() => {
         </button>
         <p class="meta">数据仅含脱敏投影，不含原始证据。</p>
       </div>
+
+      <div
+        class="sidebar-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整侧栏宽度"
+        :aria-valuemin="MIN_SIDEBAR_WIDTH"
+        :aria-valuemax="MAX_SIDEBAR_WIDTH"
+        :aria-valuenow="sidebarWidth"
+        tabindex="0"
+        title="拖动调整侧栏宽度（双击复位）"
+        @pointerdown.prevent="startResize"
+        @dblclick="resetSidebarWidth"
+        @keydown.left.prevent="nudgeSidebarWidth(-16)"
+        @keydown.right.prevent="nudgeSidebarWidth(16)"
+      />
     </aside>
 
     <main class="admin-main">
