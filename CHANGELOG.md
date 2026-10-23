@@ -143,6 +143,11 @@
 * **修复快速开始示例在 PowerShell 5.1 下提交 JSON 失败**：`curl.exe -d '{...}'`
   的引号会被吞掉并返回 `invalid_input`；改用原生 `Invoke-RestMethod`，
   并补充示例资产 `example.com` 的清理提示。
+* **文档口径修缮**：README、文档索引、FAQ、INNOVATIONS、ARCHITECTURE、AGENTS
+  与 `server/README` 的项目概述改为覆盖三条发现入口（外链拦截 / 周期扫描 / 人工举报）
+  与完整处置链，不再把项目等同于 `/api/v1/goto`；同步修正架构图里管理后台的旧页名
+  「更新」为「检查」，并把视觉相似度的描述统一为「明确未接入」
+  （此前 `README` / FAQ 的「安装可选依赖即可启用」表述会误导读者）。
 
 ## [1.0.0] — 2026-10-22
 

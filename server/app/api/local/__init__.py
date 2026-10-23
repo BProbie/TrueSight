@@ -9,7 +9,7 @@
 * :mod:`app.api.local.settings` —— 设置（白名单参数）
 * :mod:`app.api.local.logs` —— 日志（命中、任务、审计、举报留痕）
 * :mod:`app.api.local.storage` —— 存储（占用统计、打开目录、清理）
-* :mod:`app.api.local.updates` —— 更新与自检
+* :mod:`app.api.local.updates` —— 检查与自检
 
 **只在 ``local`` 模式下挂载**（见 :func:`app.api.router.build_api_router`）：
 这些都是能改配置、能触发对外请求的管理接口，绝不能出现在公网模式里。

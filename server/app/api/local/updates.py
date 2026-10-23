@@ -1,4 +1,4 @@
-"""管理后台「更新」页：版本、数据占用与本地自检。
+"""管理后台「检查」页：版本、数据占用与本地自检。
 
 为什么没有「检查更新」按钮
 --------------------------
@@ -16,7 +16,7 @@ from app.api.deps import AdminServiceDep
 router = APIRouter(tags=["admin"])
 
 
-@router.get("/api/v1/admin/updates", summary="更新与自检信息")
+@router.get("/api/v1/admin/updates", summary="检查与自检信息")
 async def updates(admin: AdminServiceDep) -> dict[str, object]:
     """返回版本、数据库与证据存储占用、配置自检结论。"""
     return admin.updates()
