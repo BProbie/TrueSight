@@ -304,4 +304,4 @@ cd frontend; npm run build                        # 构建两个应用到 apps/*
 
 ## 许可证
 
-[MIT](LICENSE) © 2026 TrueSight / 明鉴 contributors
+[MIT](LICENSE) © 2026 TrueSight / 明鉴 contributors.
