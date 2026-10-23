@@ -87,14 +87,24 @@ def get_scheduler(context: ContextDep) -> SchedulerService:
 SchedulerServiceDep = Annotated[SchedulerService, Depends(get_scheduler)]
 
 
+def _client_host(request: Request, context: AppContext) -> str:
+    """按受信代理配置解析客户端地址。
+
+    未配置 ``abuse.trusted_proxies`` 时**完全忽略**转发头，
+    防止客户端伪造 ``X-Forwarded-For`` 绕过限流或复用他人的人机验证票据。
+    """
+    peer = request.client.host if request.client else "unknown"
+    forwarded = request.headers.get("x-forwarded-for") or request.headers.get("x-real-ip", "")
+    return context.security.client_host(peer, forwarded)
+
+
 def get_client_key(request: Request, context: ContextDep) -> str:
     """客户端指纹：由 IP + UA + 路径派生哈希，绝不落明文 IP。
 
     取不到客户端信息时退化为 ``anonymous``，保证限流键始终存在。
     """
-    client_host = request.client.host if request.client else "unknown"
     user_agent = request.headers.get("user-agent", "")
-    return context.security.client_key(client_host, user_agent, request.url.path)
+    return context.security.client_key(_client_host(request, context), user_agent, request.url.path)
 
 
 ClientKeyDep = Annotated[str, Depends(get_client_key)]
@@ -106,9 +116,8 @@ def get_client_subject(request: Request, context: ContextDep) -> str:
     为什么不能复用 ``get_client_key``：挑战接口与确认接口的路径不同，
     若把 path 算进主体，用户永远无法通过人机验证（这是一个真实踩过的坑）。
     """
-    client_host = request.client.host if request.client else "unknown"
     user_agent = request.headers.get("user-agent", "")
-    return context.security.client_key(client_host, user_agent)
+    return context.security.client_key(_client_host(request, context), user_agent)
 
 
 ClientSubjectDep = Annotated[str, Depends(get_client_subject)]

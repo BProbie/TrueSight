@@ -30,6 +30,7 @@ from app.api.router import build_api_router
 from app.context import AppContext, build_context
 from app.core.config import Settings, get_settings
 from app.core.errors import RateLimitedError, TrueSightError
+from app.core.http_security import SecurityHeadersMiddleware
 from app.core.logging import configure_logging, get_logger
 from app.core.site_config import SiteConfig, load_site_config
 from app.schemas.common import HealthResponse
@@ -115,7 +116,7 @@ def create_app(
 
     app = FastAPI(
         title="TrueSight / 明鉴",
-        description="旁路式金融品牌仿冒网站防护组件 —— 中转接口与态势数据服务",
+        description="金融品牌仿冒防护系统 —— 发现、判定、取证处置与脱敏态势服务",
         version=__version__,
         lifespan=lifespan,
         # 文档页面仅在调试模式下开放，公网模式不暴露内部结构。
@@ -133,6 +134,13 @@ def create_app(
             TrustedHostMiddleware,
             allowed_hosts=list(effective_site.allowed_hosts),
         )
+
+    # 安全头最后添加 → 位于最外层：连 TrustedHost 的 400 响应也会带上。
+    app.add_middleware(
+        SecurityHeadersMiddleware,
+        debug=effective_settings.debug,
+        https=effective_settings.public_base_url.lower().startswith("https://"),
+    )
 
     @app.exception_handler(TrueSightError)
     async def _handle_domain_error(_: Request, exc: TrueSightError) -> JSONResponse:

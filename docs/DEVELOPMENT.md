@@ -27,6 +27,9 @@ bash scripts/build-elf.sh                   # Linux / WSL2：dist/linux/TrueSigh
 交替构建不会互相破坏。手动方式与依赖版本见 [server/README.md](../server/README.md)。
 项目现状、算法、全流程与创新点见 [STATUS](STATUS.md)、[ALGORITHMS](ALGORITHMS.md)、
 [FLOWS](FLOWS.md)、[INNOVATIONS](INNOVATIONS.md)。
+安全设计与加固见 [SECURITY-ARCHITECTURE](SECURITY-ARCHITECTURE.md)、
+[ANTI-BYPASS](ANTI-BYPASS.md)、[HARDENING](HARDENING.md)；
+新增能力/任务/接口的落点见 [EXTENSIBILITY](EXTENSIBILITY.md)。
 
 ## 二、铁律（改动前请先读）
 
@@ -140,6 +143,7 @@ cd server
 | `npm install` 报 EPERM | 默认 npm 缓存目录不可写 | `$env:npm_config_cache="<仓库内路径>"`（脚本已处理） |
 | Windows 下 `No pyvenv.cfg file` / `No Python at '/usr/bin\python.exe'` | WSL 把共用的 `server/.venv` 改写成了 Linux 布局 | Windows 脚本会检测并自动重建；Linux 侧改用 `server/.venv-linux`，不再删除 Windows venv |
 | WSL/Windows 构建报缺少 `@rollup/rollup-*-gnu` 或 `win32-x64-msvc` | 两端共用 `node_modules`，原生包只属于安装平台 | `launch.sh` / `launch.ps1` / `build-elf.sh` / `build-exe.ps1` / `verify.ps1` 会自动检测并重建 |
+| 反向代理后限流/人机验证把所有人当成同一人 | 未配置受信代理，直连对端都是代理 IP | 设置 `TRUESIGHT_ABUSE__TRUSTED_PROXIES`（见 [HARDENING](HARDENING.md)） |
 | `vite build` 报 `Unexpected token '' ... is not valid JSON` | 某个 `package.json` 被写入了 UTF-8 BOM | JSON 文件必须**不带 BOM**（用编辑器「UTF-8 无 BOM」保存） |
 | `.ps1` 脚本报「字符串缺少终止符」/ 中文变乱码 | Windows PowerShell 5.1 读取无 BOM 的 UTF-8 会按 ANSI 解码 | `scripts/*.ps1` 必须**保留 UTF-8 BOM**；改完用 `powershell -File scripts/verify.ps1` 复跑确认 |
 | `launch.bat` 里出现中文变乱码 | `.bat` 由 cmd.exe 按控制台代码页解析 | **`.bat` 只写 ASCII**，所有中文提示放在 `scripts/launch.ps1`（UTF-8 BOM）里 |

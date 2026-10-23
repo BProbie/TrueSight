@@ -70,6 +70,8 @@ npm run dev:admin      # 开发服务 5174（/api 代理到 8000）
 | 配置项 / 开关 | `app/core/config.py`（新增字段后同步 `.env.example` 与文档） |
 | Logo / 端口 / 公网 / 允许 Host | 仓库根 `truesight.config.json`（解析见 `app/core/site_config.py`；优先级：命令行 > 环境变量 > 根配置 > 内置默认） |
 | 日志与错误 | `app/core/logging.py`（用 `log_event`）、`app/core/errors.py` |
+| 安全响应头 / 客户端 IP | `app/core/http_security.py`、`app/utils/net.py`（XFF 只在受信代理后采信） |
+| 安全设计与加固文档 | `docs/SECURITY-ARCHITECTURE.md`、`ANTI-BYPASS.md`、`HARDENING.md`、`EXTENSIBILITY.md` |
 | 层级降级 / 熔断 | `app/core/degradation.py`（`Capability` → 保护等级计划） |
 | 域名层检测 | `app/engine/dga/`（生成 / 筛查 / 新域监控） |
 | 抓取与合规 | `app/engine/crawler/`（robots、逐跳 SSRF、体积上限） |
@@ -115,7 +117,9 @@ npm run dev:admin      # 开发服务 5174（/api 代理到 8000）
 | 给 `*.json` 加 UTF-8 BOM | `vite build` 会报 `Unexpected token '' is not valid JSON` |
 | 在 `session_scope` 里抛业务错误后自行包装 | 该上下文原样抛出 `TrueSightError`；包装会丢掉 409/404 语义 |
 | Windows 与 WSL 共用 `server/.venv` | Windows 脚本会检查 `pyvenv.cfg` 并自动重建；Linux 侧（`launch.sh` / `build-elf.sh`）改用 `server/.venv-linux`，不再删除 Windows venv |
-| 大改后不跑 `verify.ps1` 就宣称完成 | 门禁包含 1116 项测试 + 静态检查 + 前端构建 |
+| 直接采信 `X-Forwarded-For` | 客户端可伪造；只有配置 `abuse.trusted_proxies` 后才解析（`app/utils/net.py`） |
+| 给页面加 CSP 时放行内联脚本 | 会抵消 XSS 防护；统一在 `app/core/http_security.py` 维护 |
+| 大改后不跑 `verify.ps1` 就宣称完成 | 门禁包含 1129 项测试 + 静态检查 + 前端构建 |
 
 ## 八、完成标准（代理自检清单）
 

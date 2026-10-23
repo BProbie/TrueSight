@@ -41,6 +41,7 @@ from app.core.errors import (
     TicketInvalidError,
 )
 from app.core.logging import get_logger
+from app.utils.net import IPNetwork, resolve_client_host
 
 logger = get_logger(__name__)
 
@@ -464,6 +465,8 @@ class SecurityServices:
     human: HumanVerifier
     rate_limiter: TokenBucketRateLimiter
     secret_box: SecretBox
+    #: 受信反向代理网段；为空表示不采信 X-Forwarded-For / X-Real-IP。
+    trusted_proxies: tuple[IPNetwork, ...] = ()
 
     @classmethod
     def from_settings(
@@ -496,7 +499,12 @@ class SecurityServices:
                 clock=monotonic_clock,
             ),
             secret_box=SecretBox(secret),
+            trusted_proxies=settings.abuse.trusted_proxy_networks,
         )
+
+    def client_host(self, peer: str, forwarded_for: str = "") -> str:
+        """解析可信客户端地址（未配置受信代理时忽略转发头）。"""
+        return resolve_client_host(peer, forwarded_for, self.trusted_proxies)
 
     def client_key(self, *parts: str) -> str:
         """构造限流键：用指纹而非原始 IP，减少「键本身成为隐私」的问题。"""

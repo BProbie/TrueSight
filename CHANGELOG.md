@@ -64,6 +64,17 @@
 * **拦截页多步确认**：2 / 3 / 4 级分别要求 1 / 2 / 3 次点击确认，页面显示确认进度；
   5 级不提供「继续前往」按钮。`POST /api/v1/goto/confirm` 新增 `confirmations` 字段，
   次数不足时返回 `403 human_verify_required` 并在 `detail` 中给出 `required / received`。
+* **统一安全响应头**：所有 HTTP 响应新增 CSP（脚本仅同源、禁止内联脚本）、
+  `X-Content-Type-Options`、`X-Frame-Options`、`Referrer-Policy`、`Permissions-Policy`；
+  HTTPS 对外地址自动发送 HSTS。实现见 `app/core/http_security.py`。
+* **受信反向代理支持**：新增 `abuse.trusted_proxies`（逗号分隔 IP/CIDR）。
+  默认不采信任何转发头；只有直连对端在受信列表内时才解析
+  `X-Forwarded-For` / `X-Real-IP`，并从右向左取第一个非受信地址，
+  防止伪造 IP 绕过限流或复用他人的人机验证票据。实现见 `app/utils/net.py`。
+* **安全文档体系**：新增 [SECURITY-ARCHITECTURE](docs/SECURITY-ARCHITECTURE.md)
+  （信任边界/威胁模型/控制实现/残余风险）、[ANTI-BYPASS](docs/ANTI-BYPASS.md)
+  （绕过手法与回归用例）、[HARDENING](docs/HARDENING.md)（部署运维加固清单）、
+  [EXTENSIBILITY](docs/EXTENSIBILITY.md)（二期加能力/数据源/任务/接口的落点）。
 
 ### 修改
 
@@ -148,6 +159,12 @@
   与完整处置链，不再把项目等同于 `/api/v1/goto`；同步修正架构图里管理后台的旧页名
   「更新」为「检查」，并把视觉相似度的描述统一为「明确未接入」
   （此前 `README` / FAQ 的「安装可选依赖即可启用」表述会误导读者）。
+* **公共确认接口严格校验**：`POST /api/v1/goto/confirm` 与管理接口一致启用
+  `extra="forbid"`，未声明字段返回 422 `invalid_input`，避免拼写错误或夹带控制字段。
+* **部署模板同步加固**：`docker-compose.yml` 为两个服务配置容器内网受信代理，
+  nginx 示例增加 `client_max_body_size` 与请求体超时，避免超大 Body 直接打到应用。
+* **设置页保护等级说明更新**：改为「1 级仅对高危及以上提示、2–4 级对中等及以上
+  分别确认 1/2/3 次、5 级直接拦截」，不再保留旧的「3 级起直接拦截」文案。
 
 ## [1.0.0] — 2026-10-22
 
@@ -339,7 +356,7 @@
 
 ---
 
-## [0.1.0] — 2026-10-20
+## [MVP] — 2026-10-20
 
 首个完整可用版本：**旁路式中转判定 + 检测引擎 + 命中处置链 + 本地管理后台 + 前端双应用 + 部署编排**。
 997 项测试通过，`ruff check` 与 `ruff format --check` 全清。

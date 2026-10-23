@@ -1,6 +1,6 @@
 # 项目现状、能力边界与改进清单
 
-> 快照时间：2026-10-23 · 版本 `1.0.0`（stable）· 后端 **1116 项测试**全绿。
+> 快照时间：2026-10-23 · 版本 `1.0.0`（stable）· 后端 **1129 项测试**全绿。
 > 这篇文档回答三个问题：**现在有什么、哪些只是条件可用、哪些明确没做**。
 
 ## 一、一句话现状
@@ -15,6 +15,7 @@ TrueSight 已经是一条可运行、可解释、可降级的本地流水线：
 | 领域 | 能力 | 入口 / 证据 | 边界 |
 | --- | --- | --- | --- |
 | 出站判定 | `GET /api/v1/goto` 放行 / 确认页 / 拦截 / JSON 裁决 | [API](API.md#1-出站跳转中转-get-apiv1goto) | 依赖目标站点可达；受 2500ms 预算约束 |
+| 安全 | CSP/安全响应头、SSRF 逐跳、签名票据、限流、人机验证、受信代理 | [SECURITY-ARCHITECTURE](SECURITY-ARCHITECTURE.md) | 管理后台无 RBAC；人机验证为演示实现；票据未做服务端一次性消费 |
 | 域名层 | 形近候选生成、可疑度筛查、新域监控框架 | `app/engine/dga/` | 候选生成有上限；不是全量 DNS 测绘 |
 | 内容层 | robots 遵从、逐跳 SSRF、体积上限、文本语义 | `app/engine/crawler/`、`analyzers/text_semantic.py` | robots 禁止时明确跳过 |
 | 证书/备案 | TLS 证书特征；ICP 查询接口 | `analyzers/ssl_icp.py` | ICP 默认无 provider，明确降级 |

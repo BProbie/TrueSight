@@ -8,7 +8,7 @@
 共用同一套检测引擎，三类来源最终汇入统一的命中记录、证据链与处置流程。
 
 ![version](https://img.shields.io/badge/version-1.0.0-blue)
-![tests](https://img.shields.io/badge/tests-1116%20passed-brightgreen)
+![tests](https://img.shields.io/badge/tests-1129%20passed-brightgreen)
 ![lint](https://img.shields.io/badge/ruff-clean-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
@@ -96,7 +96,7 @@ curl.exe -s "http://127.0.0.1:8000/api/v1/dashboard?days=7"
 <http://127.0.0.1:8000/admin/> → 「名单」加一个品牌资产 → 「服务」页点「立即执行」跑一轮扫描
 → 「日志」页看命中详情与报告。完整演示脚本见 [docs/FAQ.md 第十二节](docs/FAQ.md#十二怎么演示最省事)。
 
-**跑一遍质量门禁**（与 CI 同款：静态检查 + 1116 项测试 + 前端构建）：
+**跑一遍质量门禁**（与 CI 同款：静态检查 + 1129 项测试 + 前端构建）：
 
 ```powershell
 powershell -File scripts/verify.ps1
@@ -215,14 +215,15 @@ server/        FastAPI 服务端（单代码库双模式：local 全功能 / pub
   app/api/       路由（public 一组 / local 管理后台一组）
   app/scheduler/ 周期任务编排与调度接线
   app/web.py     前端静态产物挂载
-  tests/         1116 项测试（与 app 结构镜像）
+  tests/         1129 项测试（与 app 结构镜像）
 frontend/      Vue 3 双前端（npm workspaces + Vite + TS）
   apps/web-client/     公网侧：仿冒态势 / 提交举报 / 拦截提示
   apps/admin-console/  本地管理后台：八页（含存储与检查）
   packages/shared/     共用的 API 客户端、类型契约、中文标签映射
 deploy/        Dockerfile（多阶段）· docker-compose · nginx 示例 · 部署清单
 scripts/       bootstrap · launch · run · verify · build-exe · build-elf（含跨平台依赖自检）
-docs/          架构 / 检测 / 现状 / 算法 / 全流程 / 创新点 / 接口 / 数据与隐私 / 开发 / 部署 / FAQ
+docs/          架构 / 检测 / 现状 / 算法 / 全流程 / 创新点 / 安全架构 / 防绕过 / 加固 /
+               扩展 / 接口 / 数据与隐私 / 开发 / 部署 / FAQ
 ```
 
 ---
@@ -238,6 +239,10 @@ docs/          架构 / 检测 / 现状 / 算法 / 全流程 / 创新点 / 接�
 | 看懂算法公式与标定逻辑 | [docs/ALGORITHMS.md](docs/ALGORITHMS.md) |
 | 看清看得见与看不见的全流程 | [docs/FLOWS.md](docs/FLOWS.md) |
 | 了解背景、创新点与不足 | [docs/INNOVATIONS.md](docs/INNOVATIONS.md) |
+| 搞清信任边界、威胁模型与安全控制 | [docs/SECURITY-ARCHITECTURE.md](docs/SECURITY-ARCHITECTURE.md) |
+| 看攻击者怎么绕、我们怎么防 | [docs/ANTI-BYPASS.md](docs/ANTI-BYPASS.md) |
+| 把服务安全地放到真实网络 | [docs/HARDENING.md](docs/HARDENING.md) |
+| 为二期加能力 / 数据源 / 接口 | [docs/EXTENSIBILITY.md](docs/EXTENSIBILITY.md) |
 | 调用接口 / 联调前端 | [docs/API.md](docs/API.md) |
 | 了解数据怎么存、隐私怎么保 | [docs/DATA-AND-PRIVACY.md](docs/DATA-AND-PRIVACY.md) |
 | 上手改代码、加一个检测能力 | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) |
@@ -251,7 +256,7 @@ docs/          架构 / 检测 / 现状 / 算法 / 全流程 / 创新点 / 接�
 
 | 约束 | 守门方式 |
 | --- | --- |
-| 每个模块先有全绿测试才进下一个模块 | 1116 项测试；`scripts/verify.ps1` 一键复现 |
+| 每个模块先有全绿测试才进下一个模块 | 1129 项测试；`scripts/verify.ps1` 一键复现 |
 | 测试绝不访问真实网络 | 注入假抓取器 / 假证书检查器 / 假简历源，或用 `respx` 打桩 |
 | 外部失败归一化为项目错误类型 | `app/core/errors.py`；上层不认识 httpx/sqlalchemy 异常 |
 | 降级必须可见 | 计划内能力必然落在 executed ∪ skipped（有专门用例） |

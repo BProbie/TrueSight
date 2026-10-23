@@ -6,13 +6,16 @@
 * 所有错误统一信封：`{"error": {"code": "...", "message": "...", "detail": {...}}}`；
 * `detail` 只在 `TRUESIGHT_DEBUG=true` 时返回（避免向攻击者回显内部信息）；
 * 时间统一为「无时区的 UTC」，JSON 里以 `...Z` 结尾；
-* 接口被管理员关闭时返回 **403 `feature_disabled`**（而不是 404 —— 便于排查接入错误）。
+* 接口被管理员关闭时返回 **403 `feature_disabled`**（而不是 404 —— 便于排查接入错误）；
+* 所有响应带安全头（CSP、`X-Content-Type-Options`、`X-Frame-Options`、
+  `Referrer-Policy`、`Permissions-Policy`；HTTPS 对外地址额外带 HSTS）；
+* 公共写接口与管理接口一致：**未声明的字段返回校验错误**，不做静默忽略。
 
 ## 错误码速查
 
 | code | HTTP | 含义 | 应对 |
 | --- | --- | --- | --- |
-| `invalid_input` | 400 | 参数不合法（含未声明的多余字段） | 检查请求体字段名与取值 |
+| `invalid_input` | 400 / 422 | 参数不合法（含未声明的多余字段；Pydantic 校验失败为 422） | 检查请求体字段名与取值 |
 | `missing_parameter` | 400 | 缺少必填参数（例如 `/goto` 缺 `to`） | 补参数；不要静默调用 |
 | `feature_disabled` | 403 | 该接口被管理员关闭 | 到管理后台「服务」页开启 |
 | `human_verify_required` | 403 | 需人机验证（保护等级 ≥ 阈值） | 先取挑战票据再带 `human` 重试 |

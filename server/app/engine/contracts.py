@@ -32,9 +32,9 @@ class Verdict(enum.StrEnum):
 
     #: 未发现仿冒证据（正常放行）。
     SAFE = "safe"
-    #: 存在可疑特征，需按保护等级提示。
+    #: 存在可疑特征，按风险等级与保护等级决定提示或确认。
     SUSPICIOUS = "suspicious"
-    #: 高危仿冒，按保护等级处理（3 级及以上直接拦截）。
+    #: 高危仿冒，按风险等级与保护等级处理（2–4 级确认，5 级拦截）。
     DANGEROUS = "dangerous"
     #: 评估未能完成（超时 / 能力全部降级），交由调用方兜底。
     INDETERMINATE = "indeterminate"

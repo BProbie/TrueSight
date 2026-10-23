@@ -13,6 +13,10 @@
 | **看懂算法公式与标定逻辑** | [ALGORITHMS.md](ALGORITHMS.md) | 20 分钟 |
 | **看清看得见与看不见的全流程** | [FLOWS.md](FLOWS.md) | 15 分钟 |
 | **了解背景、创新点与不足** | [INNOVATIONS.md](INNOVATIONS.md) | 10 分钟 |
+| **搞清信任边界、威胁模型与安全控制** | [SECURITY-ARCHITECTURE.md](SECURITY-ARCHITECTURE.md) | 20 分钟 |
+| **看攻击者怎么绕、我们怎么防** | [ANTI-BYPASS.md](ANTI-BYPASS.md) | 20 分钟 |
+| **把服务安全地放到真实网络** | [HARDENING.md](HARDENING.md) | 15 分钟 |
+| **为二期加能力 / 数据源 / 接口** | [EXTENSIBILITY.md](EXTENSIBILITY.md) | 20 分钟 |
 | 调用接口 / 联调前端 | [API.md](API.md) | 15 分钟 |
 | 了解数据怎么存、隐私怎么保 | [DATA-AND-PRIVACY.md](DATA-AND-PRIVACY.md) | 15 分钟 |
 | 上手改代码 / 加一个能力 | [DEVELOPMENT.md](DEVELOPMENT.md) | 20 分钟 |

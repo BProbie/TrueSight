@@ -31,6 +31,9 @@ services:
       # 只监听本机：对外访问一律经反向代理
       TRUESIGHT_HOST: 127.0.0.1
       TRUESIGHT_PORT: 8000
+      # 只信任本机与容器内网：这样反代后的客户端 IP 才可区分，
+      # 同时不会采信公网客户端伪造的 X-Forwarded-For。
+      TRUESIGHT_ABUSE__TRUSTED_PROXIES: "127.0.0.1,::1,172.16.0.0/12"
       # 周期任务默认关闭，确认合规后再打开
       TRUESIGHT_SCHEDULE__ENABLED: ${TRUESIGHT_SCHEDULE__ENABLED:-false}
     volumes:
@@ -60,6 +63,7 @@ services:
       TRUESIGHT_DATA_DIR: /app/server/public-data
       TRUESIGHT_HOST: 127.0.0.1
       TRUESIGHT_PORT: 8000
+      TRUESIGHT_ABUSE__TRUSTED_PROXIES: "127.0.0.1,::1,172.16.0.0/12"
       TRUESIGHT_PUBLIC_BASE_URL: ${TRUESIGHT_PUBLIC_BASE_URL:-http://127.0.0.1:8080}
       # 公网端不得启用自动举报通道（启用也会被配置校验告警拦住）
       TRUESIGHT_FEATURES__ABUSE_CHANNEL_ENABLED: "false"

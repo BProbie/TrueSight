@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.core.runtime import bundle_dir, executable_dir, is_frozen
+from app.utils.net import IPNetwork, parse_trusted_proxies
 
 #: 打包运行时：**可写数据**放在可执行文件旁边，随 exe 移动、重启不丢。
 #: 源码运行时：锚定到 ``server/``，避免依赖当前工作目录。
@@ -98,6 +99,11 @@ class AbuseSettings(BaseModel):
 
     rate_per_minute: int = Field(default=60, ge=1, le=100_000)
     burst: int = Field(default=20, ge=0, le=100_000)
+    #: 受信任的反向代理地址（逗号分隔，支持 CIDR，例如 ``127.0.0.1,10.0.0.0/8``）。
+    #:
+    #: 只有来自这些地址的请求才会采信 ``X-Forwarded-For`` / ``X-Real-IP``；
+    #: 默认留空表示**不信任任何代理头**，防止客户端伪造 IP 绕过限流与票据绑定。
+    trusted_proxies: str = ""
     suspicious_delay_ms_min: int = Field(default=150, ge=0, le=10_000)
     suspicious_delay_ms_max: int = Field(default=600, ge=0, le=10_000)
     #: 上报通道形态：``dry_run``（默认，只生成不发送）/ ``webhook``。
@@ -110,12 +116,19 @@ class AbuseSettings(BaseModel):
     channel_api_key: SecretStr | None = None
     channel_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
 
+    @property
+    def trusted_proxy_networks(self) -> tuple[IPNetwork, ...]:
+        """受信代理网段（解析失败会在构造期抛出，而不是运行期静默）。"""
+        return parse_trusted_proxies(self.trusted_proxies)
+
     @model_validator(mode="after")
     def _validate_delay_range(self) -> AbuseSettings:
         if self.suspicious_delay_ms_min > self.suspicious_delay_ms_max:
             raise ValueError("suspicious_delay_ms_min 不能大于 suspicious_delay_ms_max")
         if self.channel_mode.strip().lower() not in {"dry_run", "webhook"}:
             raise ValueError("channel_mode 只能是 'dry_run' 或 'webhook'")
+        # 提前解析受信代理，避免非法 CIDR 直到第一次请求才暴露。
+        _ = self.trusted_proxy_networks
         return self
 
 

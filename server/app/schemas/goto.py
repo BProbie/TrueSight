@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.services.goto import GotoAction
 
@@ -42,6 +42,10 @@ class GotoDecisionResponse(BaseModel):
 
 class GotoConfirmRequest(BaseModel):
     """用户在风险中间页确认后继续。"""
+
+    #: 公共接口同样拒绝未声明字段：避免客户端夹带 ``confirmations`` 之外的
+    #: 控制字段，也让拼写错误在联调阶段立刻暴露。
+    model_config = ConfigDict(extra="forbid")
 
     ticket: str = Field(min_length=1, description="由 /api/v1/goto 签发的票据")
     human_token: str | None = Field(default=None, description="人机验证挑战票据")
