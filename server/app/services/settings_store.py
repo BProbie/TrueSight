@@ -526,6 +526,8 @@ class SettingView:
     maximum: float | None = None
     unit: str = ""
     restart_required: bool = False
+    #: 凭证类设置：前端据此使用密码输入框；审计与日志中值始终遮蔽。
+    secret: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -541,6 +543,7 @@ class SettingView:
             "maximum": self.maximum,
             "unit": self.unit,
             "restart_required": self.restart_required,
+            "secret": self.secret,
         }
 
 
@@ -730,6 +733,7 @@ class SettingsStore:
             maximum=spec.maximum,
             unit=spec.unit,
             restart_required=spec.restart_required,
+            secret=spec.secret,
         )
 
     def _write_back(self, spec: SettingSpec, value: Any) -> None:

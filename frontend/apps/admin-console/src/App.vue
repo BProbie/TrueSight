@@ -52,9 +52,12 @@ const overviewError = ref('');
 const logoFlash = ref(false);
 
 /**
- * 页面实例全部交给 KeepAlive 缓存：来回切换菜单时，各页未提交的输入
- * （名单表单、筛选关键词、设置草稿等）都会保留；刷新页面才重置。
- * 数据页在 onActivated 时重新拉取，避免长期停留在旧数据上。
+ * 页面实例交给 KeepAlive 缓存：来回切换菜单时，名单表单、筛选关键词等
+ * 未提交的输入会保留；刷新页面才重置。数据页在 onActivated 时重新拉取，
+ * 避免长期停留在旧数据上。
+ *
+ * 设置页**不缓存**：它保存的是会影响服务行为的真实参数，用户很容易
+ * 把「草稿还在」误认为「已经保存」。每次进入都重新读取后端值。
  */
 const viewMap = {
   home: HomeView,
@@ -323,7 +326,7 @@ function goHome() {
         </span>
       </header>
 
-      <KeepAlive>
+      <KeepAlive :exclude="['SettingsView']">
         <component :is="currentView" v-bind="homeProps" @refresh="loadOverview" />
       </KeepAlive>
     </main>

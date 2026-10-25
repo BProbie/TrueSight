@@ -387,5 +387,6 @@ def test_view_payload_is_serialisable(store: SettingsStore) -> None:
         "maximum",
         "unit",
         "restart_required",
+        "secret",
     }
     assert entry["scope_label"] == "基础判定"

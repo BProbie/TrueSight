@@ -115,7 +115,7 @@
 
 body {
   margin: 0;
-  background: var(--page-glow), var(--bg);
+  background: var(--page-glow), var(--bg-gradient, var(--bg));
   background-attachment: fixed;
   color: var(--text);
   font-family:

@@ -1117,34 +1117,57 @@ class AdminService:
         }
 
     def clear_findings(self, *, client_key: str = "", actor: str = "local-admin") -> dict[str, Any]:
-        """清空全部命中记录（含证据索引与证据文件）。
+        """清空「命中记录」中的待处理条目，保留已确认/已上报/已解决。
+
+        为什么不再删除全部：命中列表与「确认仿冒」是两个视图，用户点
+        「清空命中」的语义是清理待处理线索，不是把人工确认过的结论也抹掉。
+        已确认记录的证据索引与证据文件一并保留。
 
         破坏性且不可恢复：接口层要求 ``confirm=true``，审计记录删除数量。
-        举报投稿与举报留痕保留，但会把它们指向命中的外键置空，
+        举报投稿与举报留痕保留，但会把它指向被删除命中的外键置空，
         避免「记录还在、指向一个不存在的命中」。
         """
+        preserved = (
+            FindingStatus.CONFIRMED,
+            FindingStatus.REPORTED,
+            FindingStatus.RESOLVED,
+        )
+        active_ids = select(Finding.id).where(Finding.status.not_in(preserved))
         with self._database.session_scope() as session:
-            total = _count(session, Finding)
-            evidence_rows = _count(session, FindingEvidence)
+            total = _count(session, Finding, Finding.status.not_in(preserved))
+            # 只统计「确认仿冒」：界面提示「保留 N 条确认」时不能混入已上报/已解决。
+            kept_confirmed = _count(session, Finding, Finding.status == FindingStatus.CONFIRMED)
+            evidence_rows = _count(
+                session,
+                FindingEvidence,
+                FindingEvidence.finding_id.in_(active_ids),
+            )
             fingerprints = [
                 str(value)
-                for value in session.execute(select(Finding.fingerprint)).scalars()
+                for value in session.execute(
+                    select(Finding.fingerprint).where(Finding.status.not_in(preserved))
+                ).scalars()
                 if value
             ]
             session.execute(
                 update(ReportSubmission)
-                .where(ReportSubmission.finding_id.is_not(None))
+                .where(ReportSubmission.finding_id.in_(active_ids))
                 .values(finding_id=None)
             )
             session.execute(
                 update(AbuseReportRecord)
-                .where(AbuseReportRecord.finding_id.is_not(None))
+                .where(AbuseReportRecord.finding_id.in_(active_ids))
                 .values(finding_id=None)
             )
-            session.execute(delete(FindingEvidence))
-            session.execute(delete(Finding))
-            # 投影表是命中的单向镜像：命中清空后公网看板也不应继续显示旧数据。
-            session.execute(delete(DashboardEvent))
+            session.execute(
+                delete(FindingEvidence).where(FindingEvidence.finding_id.in_(active_ids))
+            )
+            session.execute(delete(Finding).where(Finding.status.not_in(preserved)))
+            # 投影表是命中的单向镜像：只删除被清理条目的投影，已确认条目继续展示。
+            if fingerprints:
+                session.execute(
+                    delete(DashboardEvent).where(DashboardEvent.fingerprint.in_(fingerprints))
+                )
 
         removed = 0
         failed = 0
@@ -1168,9 +1191,10 @@ class AdminService:
 
         self._audit(
             ACTION_FINDING_CLEAR,
-            target="all",
+            target="active",
             detail={
                 "deleted": total,
+                "kept_confirmed": kept_confirmed,
                 "evidence_rows": evidence_rows,
                 "evidence_dirs_removed": removed,
                 "evidence_dirs_failed": failed,
@@ -1181,8 +1205,9 @@ class AdminService:
         log_event(
             logger,
             logging.WARNING,
-            "命中记录已清空",
+            "命中记录已清空（保留已确认）",
             deleted=total,
+            kept_confirmed=kept_confirmed,
             evidence_rows=evidence_rows,
             evidence_dirs_removed=removed,
             evidence_dirs_failed=failed,
@@ -1190,10 +1215,50 @@ class AdminService:
         )
         return {
             "deleted": total,
+            "kept_confirmed": kept_confirmed,
             "evidence_rows": evidence_rows,
             "evidence_dirs_removed": removed,
             "evidence_dirs_failed": failed,
         }
+
+    def exclude_confirmed_findings(
+        self, *, client_key: str = "", actor: str = "local-admin"
+    ) -> dict[str, Any]:
+        """把全部「确认仿冒」记录退回「命中记录」（状态改为已排除）。
+
+        这是批量版的「排除仿冒」：只改状态与审核人，不删除记录、证据或
+        举报留痕；公网看板投影同步更新为 ``dismissed``。
+        """
+        with self._database.session_scope() as session:
+            rows = list(
+                session.execute(
+                    select(Finding).where(Finding.status == FindingStatus.CONFIRMED)
+                ).scalars()
+            )
+            reviewed_at = utcnow()
+            for row in rows:
+                row.status = FindingStatus.DISMISSED
+                row.reviewed_at = reviewed_at
+                row.reviewed_by = actor
+                sync_dashboard_event(session, row)
+            session.flush()
+            moved = len(rows)
+
+        self._audit(
+            ACTION_FINDING_REVIEW,
+            target="confirmed:all",
+            detail={"decision": FindingStatus.DISMISSED.value, "count": moved},
+            client_key=client_key,
+            actor=actor,
+        )
+        log_event(
+            logger,
+            logging.INFO,
+            "已批量排除确认仿冒记录",
+            moved=moved,
+            actor=actor,
+        )
+        return {"moved": moved}
 
     def finding_detail(self, finding_id: int) -> dict[str, Any]:
         """单条命中详情（含研判报告正文与证据索引）。"""

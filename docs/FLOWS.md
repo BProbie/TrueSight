@@ -244,9 +244,10 @@ stateDiagram-v2
     NEW --> PENDING_REVIEW: 后续升级
     PENDING_REVIEW --> CONFIRMED: 人工确认
     PENDING_REVIEW --> DISMISSED: 排除
+    CONFIRMED --> DISMISSED: 批量排除
     CONFIRMED --> REPORTED: 举报留痕成功
     CONFIRMED --> RESOLVED: 处置完成
 ```
 
-> 注：当前界面提供「确认仿冒 / 排除」，没有「撤销排除」入口；
-> 状态转换的最终事实以 `app/services/admin.py` 与 [API](API.md) 为准。
+> 注：当前界面提供「确认仿冒 / 排除」与「排除全部确认」（确认仿冒视图）；
+> 没有「撤销排除」入口。状态转换的最终事实以 `app/services/admin.py` 与 [API](API.md) 为准。

@@ -882,8 +882,13 @@ def test_clear_findings_removes_records_evidence_and_files(
         settings_store=SettingsStore(settings=settings, database=database),
     )
     finding_id = _add_finding(database)
+    kept_id = _add_finding(database, domain="keep.example", status=FindingStatus.CONFIRMED)
+    reported_id = _add_finding(database, domain="reported.example", status=FindingStatus.REPORTED)
+    resolved_id = _add_finding(database, domain="resolved.example", status=FindingStatus.RESOLVED)
     with database.session_scope() as session:
-        fingerprint = session.execute(select(Finding.fingerprint)).scalar_one()
+        fingerprint = session.execute(
+            select(Finding.fingerprint).where(Finding.id == finding_id)
+        ).scalar_one()
         session.add(
             FindingEvidence(
                 finding_id=finding_id,
@@ -907,11 +912,18 @@ def test_clear_findings_removes_records_evidence_and_files(
     result = admin.clear_findings(client_key="c1")
 
     assert result["deleted"] == 1
+    # 保留三类结论记录，但 kept_confirmed 只统计「确认仿冒」，不混入已上报/已解决。
+    assert result["kept_confirmed"] == 1
     assert result["evidence_rows"] == 1
     assert result["evidence_dirs_removed"] == 1
     assert result["evidence_dirs_failed"] == 0
     assert not evidence_dir.exists()
-    assert admin.findings() == []
+    remaining = admin.findings()
+    assert {item["id"] for item in remaining} == {kept_id, reported_id, resolved_id}
+    statuses = {item["id"]: item["status"] for item in remaining}
+    assert statuses[kept_id] == FindingStatus.CONFIRMED.value
+    assert statuses[reported_id] == FindingStatus.REPORTED.value
+    assert statuses[resolved_id] == FindingStatus.RESOLVED.value
 
     with database.session_scope() as session:
         assert session.execute(select(func.count()).select_from(FindingEvidence)).scalar_one() == 0
@@ -923,6 +935,26 @@ def test_clear_findings_removes_records_evidence_and_files(
     audit = _audit_rows(database)[-1]
     assert audit.action == "finding.clear"
     assert audit.detail["deleted"] == 1
+
+
+def test_exclude_confirmed_findings_moves_all_back(database: Database) -> None:
+    """批量排除只改确认状态，不碰待处理记录与证据。"""
+    admin = make_admin(database)
+    first = _add_finding(database, domain="a.example", status=FindingStatus.CONFIRMED)
+    second = _add_finding(database, domain="b.example", status=FindingStatus.CONFIRMED)
+    pending = _add_finding(database, domain="c.example")
+
+    result = admin.exclude_confirmed_findings(client_key="c1")
+
+    assert result["moved"] == 2
+    with database.session_scope() as session:
+        rows = {row.id: row.status for row in session.execute(select(Finding)).scalars()}
+    assert rows[first] is FindingStatus.DISMISSED
+    assert rows[second] is FindingStatus.DISMISSED
+    assert rows[pending] is FindingStatus.PENDING_REVIEW
+    audit = _audit_rows(database)[-1]
+    assert audit.action == "finding.review"
+    assert audit.detail["count"] == 2
 
 
 def test_review_finding_updates_status(database: Database) -> None:

@@ -259,6 +259,8 @@ export interface SettingView {
   unit: string;
   /** 是否要重启服务才真正生效。 */
   restart_required: boolean;
+  /** 凭证类设置：前端用密码框展示，审计中值已遮蔽。 */
+  secret: boolean;
 }
 
 export interface FindingView {

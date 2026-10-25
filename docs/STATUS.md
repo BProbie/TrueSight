@@ -1,6 +1,6 @@
 # 项目现状、能力边界与改进清单
 
-> 快照时间：2026-10-23 · 版本 `1.0.0`（stable）· 后端 **1129 项测试**全绿。
+> 快照时间：2026-10-25 · 版本 `1.0.0`（stable）· 后端 **1131 项测试**全绿。
 > 这篇文档回答三个问题：**现在有什么、哪些只是条件可用、哪些明确没做**。
 
 ## 一、一句话现状
@@ -23,7 +23,7 @@ TrueSight 已经是一条可运行、可解释、可降级的本地流水线：
 | AI | 可疑灰区复核（35–59 分，最多 +20，只升不降）；报告生成 | `engine/judgement.py`、`engine/reporting/` | 未配置模型时明确降级，不伪造结论 |
 | 命中 | 可注册域去重、状态机、审核、任务成果 | `services/findings.py`、`services/admin.py` | 单机 SQLite；没有多租户 |
 | 证据 | SHA-256、清单、自校验、证据索引与下载 | `engine/forensics/`、`services/evidence.py` | 本地文件；没有第三方时间戳/公证 |
-| 处置 | 确认仿冒、排除、取证与报告、举报留痕 | `services/disposition.py`、`services/abuse.py` | 默认 `dry_run`，不自动对外发送 |
+| 处置 | 确认仿冒、排除、批量退回确认记录、取证与报告、举报留痕 | `services/disposition.py`、`services/abuse.py`、`services/admin.py` | 默认 `dry_run`，不自动对外发送 |
 | 举报 | 人工举报受理、初筛、审核、关联命中 | `services/report.py` | 受保护资产/白名单直接拒绝 |
 | 调度 | 5 类任务（形近扫描/新域监控/重扫/取证/留痕） | `scheduler/` | **默认关闭**；需管理员开启 |
 | 看板 | 脱敏投影、聚合统计、趋势、自动回填 | `services/dashboard.py`、`services/findings.py` | 公网只看投影，不含原始证据 |

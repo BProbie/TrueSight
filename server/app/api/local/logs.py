@@ -241,16 +241,31 @@ async def export_findings(
     )
 
 
-@router.delete("/api/v1/admin/findings", summary="清空全部命中记录")
+@router.delete("/api/v1/admin/findings", summary="清空待处理命中记录")
 async def clear_findings(
     admin: AdminServiceDep,
     client_key: ClientKeyDep,
     confirm: Annotated[bool, Query(description="必须显式传 true 才执行清空")] = False,
 ) -> dict[str, object]:
-    """清空命中记录、证据索引与证据文件（不可恢复，必须二次确认）。"""
+    """清空「命中记录」中的待处理条目（已确认/已上报/已解决保留）。
+
+    不可恢复，必须二次确认；证据索引与文件只删除被清理条目的。
+    """
     if not confirm:
         raise InputError("清空命中记录必须显式确认（confirm=true）")
     return admin.clear_findings(client_key=client_key)
+
+
+@router.post("/api/v1/admin/findings/exclude-confirmed", summary="排除全部确认仿冒")
+async def exclude_confirmed_findings(
+    admin: AdminServiceDep,
+    client_key: ClientKeyDep,
+    confirm: Annotated[bool, Query(description="必须显式传 true 才执行")] = False,
+) -> dict[str, object]:
+    """把全部「确认仿冒」记录退回「命中记录」（状态改为已排除）。"""
+    if not confirm:
+        raise InputError("批量排除确认仿冒必须显式确认（confirm=true）")
+    return admin.exclude_confirmed_findings(client_key=client_key)
 
 
 @router.get("/api/v1/admin/findings/{finding_id}", summary="命中记录详情（含报告与证据）")

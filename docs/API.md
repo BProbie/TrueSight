@@ -257,7 +257,7 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/v1/admin/settings` | 可调设置项（含 `scope/scope_label/unit/restart_required` 与 `source`：进程默认 / 界面覆盖） |
+| GET | `/api/v1/admin/settings` | 可调设置项（含 `scope/scope_label/unit/restart_required`、`secret` 与 `source`：进程默认 / 界面覆盖）。`secret=true` 表示凭证类值：前端用密码框展示、审计只记录「已更新」，但本机管理员仍可在响应中读到当前值以便核对 |
 | PUT | `/api/v1/admin/settings` | `{values: {key: value}}`，**先全量校验再落库**，任一项非法则整批拒绝 |
 | POST | `/api/v1/admin/settings/reset?confirm=true` | 恢复全部可调设置到部署基线（启动时的 `.env` / 代码默认值）。必须显式 `confirm=true`；只清除参数覆盖，**不删除**资产、名单、模型供应商与日志；写 `settings.reset` 审计 |
 
@@ -274,6 +274,8 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
   与 `goto.ticket_ttl_seconds` 相互独立；每次签发时读取当前值，保存后立即生效。
   另含 `report.standing_ticket_enabled` 与 `report.standing_ticket`（常驻验证票据，
   默认关闭；启用后可用固定票据跳过举报人机验证，仅建议受控渠道使用）。
+  `report.standing_ticket` 长度 8–128 字符、不允许控制字符，传空串表示清除；
+  响应中 `secret=true`，前端用密码框展示并可就地生成随机票据。
 * `ai`：`ai.detection_enabled`（是否启用可疑灰区 AI 复核）、
   `ai.judgement_timeout_seconds`（1–60 秒）、`ai.max_text_chars`（500–8000 字符）。
   关闭后检测立即回到纯规则路径，不产生任何模型调用。
@@ -293,7 +295,8 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 | GET | `/api/v1/admin/logs/{kind}/export` | 导出日志：`format=csv｜json`（默认 csv）、`limit` ≤ 10000（默认 1000），并支持与查询相同的 `status/action/channel/keyword/days` 过滤。响应为附件下载 |
 | GET | `/api/v1/admin/findings` | 命中列表：`limit/offset/status/risk_level/source/accessible/keyword/days/sort_by/sort_order/ids/exclude_status`；`accessible` ∈ `true｜false`（`null` 表示未尝试抓取），`sort_by` ∈ `last_seen_at / first_seen_at / score / risk_level / domain`，`sort_order` ∈ `asc｜desc`（风险等级升序 = 低→高，降序 = 高→低）；`ids` 为逗号分隔的命中 id（展示单次任务成果）；`exclude_status=confirmed` 把已确认仿冒从主列表移出（「确认仿冒」视图改用 `status=confirmed`）；**不含报告正文**，`total` 为过滤后总数 |
 | GET | `/api/v1/admin/findings/export` | 导出命中记录：`format=csv｜json`、`limit` ≤ 10000，支持相同的筛选、排序与 `exclude_status` 参数 |
-| DELETE | `/api/v1/admin/findings?confirm=true` | 清空全部命中记录、证据索引与证据文件（不可恢复，必须显式确认；投稿与举报留痕保留但解除关联） |
+| DELETE | `/api/v1/admin/findings?confirm=true` | 清空**待处理**命中记录（`new/pending_review/dismissed`）、其证据索引与证据文件；`confirmed/reported/resolved` 一律保留（不可恢复，必须显式确认；投稿与举报留痕保留但解除关联）。响应含 `deleted` 与 `kept_confirmed`（只统计确认仿冒；`reported/resolved` 同样保留但不计入该字段），便于界面说明「保留了多少条已确认」 |
+| POST | `/api/v1/admin/findings/exclude-confirmed?confirm=true` | 批量把全部「确认仿冒」退回命中列表（状态改为 `dismissed` 并重算脱敏投影），响应 `moved`。必须显式确认；写一条 `finding.review` 审计（`target=confirmed:all`） |
 | GET | `/api/v1/admin/findings/{id}` | 详情：`report_markdown`、评分因子、证据索引行 |
 | POST | `/api/v1/admin/findings/{id}/review` | `{decision: "confirmed"｜"dismissed", generate_abuse_trace?}` 人工审核。确认时默认同步生成一条举报留痕（演练通道，不对外发送）；响应额外包含 `disposition` 的 `degraded / skipped / notes` |
 | POST | `/api/v1/admin/findings/{id}/dispose` | `{collect_evidence?, create_report?, submit_abuse?, confirm_abuse?}` 重新处置（`confirm_abuse` 默认 `false`）；界面上的「处置」只做取证与报告 |

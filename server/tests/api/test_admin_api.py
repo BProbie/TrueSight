@@ -460,6 +460,15 @@ def test_settings_get_and_put(admin_client: TestClient) -> None:
         "protection_level",
         "features.goto_enabled",
     }
+    ticket = next(item for item in listed["items"] if item["key"] == "report.standing_ticket")
+    assert ticket["secret"] is True
+
+    saved_ticket = admin_client.put(
+        "/api/v1/admin/settings",
+        json={"values": {"report.standing_ticket": "operator-ticket-123"}},
+    )
+    assert saved_ticket.status_code == 200
+    assert _context(admin_client).settings.report.standing_ticket == "operator-ticket-123"
 
     response = admin_client.put("/api/v1/admin/settings", json={"values": {"protection_level": 4}})
 
@@ -571,6 +580,37 @@ def test_findings_listing_and_review(admin_client: TestClient) -> None:
         assert disposition["degraded"] is True
     else:
         assert disposition["abuse"]["status"] == "dry_run"
+
+
+def test_clear_keeps_confirmed_and_bulk_exclude_moves_back(admin_client: TestClient) -> None:
+    """清空命中只删待处理；批量排除把确认记录退回命中列表。"""
+    keep_id = _seed_finding(admin_client, domain="keep.example")
+    _seed_finding(admin_client, domain="drop.example")
+    admin_client.post(f"/api/v1/admin/findings/{keep_id}/review", json={"decision": "confirmed"})
+
+    cleared = admin_client.delete("/api/v1/admin/findings", params={"confirm": "true"})
+    assert cleared.status_code == 200
+    assert cleared.json()["deleted"] == 1
+    assert cleared.json()["kept_confirmed"] == 1
+    confirmed = admin_client.get("/api/v1/admin/findings", params={"status": "confirmed"}).json()
+    assert confirmed["total"] == 1
+
+    rejected = admin_client.post("/api/v1/admin/findings/exclude-confirmed")
+    assert rejected.status_code == 400
+    moved = admin_client.post(
+        "/api/v1/admin/findings/exclude-confirmed", params={"confirm": "true"}
+    )
+    assert moved.status_code == 200
+    assert moved.json()["moved"] == 1
+
+    assert (
+        admin_client.get("/api/v1/admin/findings", params={"status": "confirmed"}).json()["total"]
+        == 0
+    )
+    assert (
+        admin_client.get("/api/v1/admin/findings", params={"status": "dismissed"}).json()["total"]
+        == 1
+    )
 
 
 def test_findings_support_pagination_and_filters(admin_client: TestClient) -> None:

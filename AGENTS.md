@@ -72,6 +72,7 @@ npm run dev:admin      # 开发服务 5174（/api 代理到 8000）
 | 日志与错误 | `app/core/logging.py`（用 `log_event`）、`app/core/errors.py` |
 | 安全响应头 / 客户端 IP | `app/core/http_security.py`、`app/utils/net.py`（XFF 只在受信代理后采信） |
 | 安全设计与加固文档 | `docs/SECURITY-ARCHITECTURE.md`、`ANTI-BYPASS.md`、`HARDENING.md`、`EXTENSIBILITY.md` |
+| 界面操作说明 / 使用教程 | `docs/USAGE.md`（改页面按钮、文案或流程时同步） |
 | 层级降级 / 熔断 | `app/core/degradation.py`（`Capability` → 保护等级计划） |
 | 域名层检测 | `app/engine/dga/`（生成 / 筛查 / 新域监控） |
 | 抓取与合规 | `app/engine/crawler/`（robots、逐跳 SSRF、体积上限） |
@@ -119,7 +120,9 @@ npm run dev:admin      # 开发服务 5174（/api 代理到 8000）
 | Windows 与 WSL 共用 `server/.venv` | Windows 脚本会检查 `pyvenv.cfg` 并自动重建；Linux 侧（`launch.sh` / `build-elf.sh`）改用 `server/.venv-linux`，不再删除 Windows venv |
 | 直接采信 `X-Forwarded-For` | 客户端可伪造；只有配置 `abuse.trusted_proxies` 后才解析（`app/utils/net.py`） |
 | 给页面加 CSP 时放行内联脚本 | 会抵消 XSS 防护；统一在 `app/core/http_security.py` 维护 |
-| 大改后不跑 `verify.ps1` 就宣称完成 | 门禁包含 1129 项测试 + 静态检查 + 前端构建 |
+| 让设置页参与 `KeepAlive` 缓存 | 未保存的草稿会跨菜单残留，用户会误以为参数已生效；`App.vue` 的 `exclude` 必须保留 `SettingsView` |
+| 「清空命中」连带删除确认/上报/解决记录 | 这些是已定性结论而非待办；清空只允许删除待处理状态，撤回确认走 `findings/exclude-confirmed` |
+| 大改后不跑 `verify.ps1` 就宣称完成 | 门禁包含全部测试 + 静态检查 + 前端构建 |
 
 ## 八、完成标准（代理自检清单）
 

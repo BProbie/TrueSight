@@ -16,6 +16,7 @@ const SEED_KEY = 'truesight.theme.seed';
 /** 随机主题会覆盖的变量；切回固定主题时必须清空，否则会残留上一次的配色。 */
 const RANDOM_VARS: readonly string[] = [
   '--bg',
+  '--bg-gradient',
   '--panel',
   '--panel-soft',
   '--panel-border',
@@ -173,11 +174,12 @@ interface Palette {
 /** 强调色与底色的色相偏移：邻近 / 互补 / 分裂互补 / 三角，观感差异更明显。 */
 function pickAccentOffset(rand: () => number): number {
   const schemes = [
-    () => 18 + rand() * 34,
-    () => 150 + rand() * 60,
-    () => 95 + rand() * 50,
-    () => 210 + rand() * 50,
-    () => 55 + rand() * 45,
+    () => 15 + rand() * 45,
+    () => 65 + rand() * 55,
+    () => 120 + rand() * 60,
+    () => 175 + rand() * 65,
+    () => 240 + rand() * 60,
+    () => 300 + rand() * 50,
   ];
   return schemes[Math.floor(rand() * schemes.length)]();
 }
@@ -271,6 +273,11 @@ function buildPalette(seed: number): Palette {
   const baseSat = 18 + Math.round(rand() * 20);
   const accentSat = 55 + Math.round(rand() * 20);
   const tint = 0.035 + rand() * 0.035;
+  //: 约三成概率生成「渐变主题」：底色、面板、侧栏使用多段渐变，
+  //: 但仍保持与纯色主题相同的明度区间，确保文字对比度不下降。
+  const gradient = rand() < 0.32;
+  const gradientHue = (baseHue + 20 + Math.round(rand() * 90)) % 360;
+  const gradientAngle = 105 + Math.round(rand() * 90);
 
   if (base === 'light') {
     const bgLight = 94.5 + rand() * 2.5;
@@ -284,9 +291,7 @@ function buildPalette(seed: number): Palette {
     const textLight = 13 + Math.round(rand() * 5);
     const mutedLight = 41 + Math.round(rand() * 7);
     const borderLight = 82 + Math.round(rand() * 7);
-    return {
-      base,
-      vars: {
+    const vars: Record<string, string> = {
         '--bg': hsl(baseHue, baseSat, bgLight),
         '--panel': hsl(baseHue, baseSat + 6, Math.min(99.4, bgLight + 3.2)),
         '--panel-soft': hsl(baseHue, baseSat, Math.min(98.6, bgLight + 1.4)),
@@ -327,8 +332,23 @@ function buildPalette(seed: number): Palette {
         '--scrollbar-thumb': hsl(baseHue, baseSat - 6, 74 + Math.round(rand() * 8)),
         '--toggle-off-bg': hsl(baseHue, baseSat - 4, 85 + Math.round(rand() * 6)),
         '--toggle-off-knob': hsl(baseHue, 12, 58 + Math.round(rand() * 5)),
-      },
     };
+    if (gradient) {
+      vars['--bg-gradient'] = [
+        `linear-gradient(${gradientAngle}deg`,
+        hsl(baseHue, baseSat, bgLight) + ',',
+        hsl(gradientHue, baseSat + 6, Math.max(90, bgLight - 2.4)) + ',',
+        hsl(accentHue, accentSat, Math.min(99, bgLight + 1)) + ')',
+      ].join(' ');
+      vars['--panel-bg'] =
+        `linear-gradient(160deg, ${hsl(baseHue, baseSat + 8, 99.4)}, ` +
+        `${hsl(gradientHue, baseSat + 4, Math.min(97.5, bgLight - 0.8))}, ` +
+        `${hsl(accentHue, accentSat, Math.min(99, bgLight + 2))})`;
+      vars['--sidebar-bg'] =
+        `linear-gradient(180deg, ${hsl(baseHue, baseSat + 6, Math.min(99.2, bgLight + 3.2), 0.94)}, ` +
+        `${hsl(gradientHue, baseSat + 2, Math.max(90, bgLight - 1), 0.9)})`;
+    }
+    return { base, vars };
   }
 
   const bgLight = 7 + rand() * 3.5;
@@ -342,9 +362,7 @@ function buildPalette(seed: number): Palette {
   const textLight = 90 + Math.round(rand() * 4);
   const mutedLight = 58 + Math.round(rand() * 8);
   const borderLight = 20 + Math.round(rand() * 6);
-  return {
-    base,
-    vars: {
+  const vars: Record<string, string> = {
       '--bg': hsl(baseHue, baseSat + 8, bgLight),
       '--panel': hsl(baseHue, baseSat + 4, bgLight + 4.5),
       '--panel-soft': hsl(baseHue, baseSat + 6, bgLight + 2),
@@ -385,8 +403,21 @@ function buildPalette(seed: number): Palette {
       '--scrollbar-thumb': hsl(baseHue, baseSat - 4, borderLight + 10),
       '--toggle-off-bg': hsl(baseHue, baseSat - 2, Math.max(14, borderLight - 2)),
       '--toggle-off-knob': hsl(baseHue, 12, 58 + Math.round(rand() * 5)),
-    },
   };
+  if (gradient) {
+    vars['--bg-gradient'] =
+      `linear-gradient(${gradientAngle}deg, ${hsl(baseHue, baseSat + 8, bgLight)}, ` +
+      `${hsl(gradientHue, baseSat + 6, Math.max(4, bgLight - 2))}, ` +
+      `${hsl(accentHue, accentSat + 8, Math.max(6, bgLight + 2))})`;
+    vars['--panel-bg'] =
+      `linear-gradient(160deg, ${hsl(baseHue, baseSat + 4, bgLight + 10, 0.62)}, ` +
+      `${hsl(gradientHue, baseSat + 4, bgLight + 6, 0.8)}, ` +
+      `${hsl(accentHue, accentSat + 8, Math.max(8, bgLight + 3), 0.7)})`;
+    vars['--sidebar-bg'] =
+      `linear-gradient(180deg, ${hsl(baseHue, baseSat + 8, bgLight, 0.88)}, ` +
+      `${hsl(gradientHue, baseSat + 4, Math.max(4, bgLight - 1), 0.8)})`;
+  }
+  return { base, vars };
 }
 
 export interface BurstParticle {

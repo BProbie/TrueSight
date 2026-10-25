@@ -15,6 +15,9 @@ import { ApiError, api, type SettingView } from '@truesight/shared';
 
 import LoadingBlock from '../components/LoadingBlock.vue';
 
+//: 供 App.vue 的 KeepAlive `exclude` 精确匹配：设置页不缓存未保存的草稿。
+defineOptions({ name: 'SettingsView' });
+
 interface SettingGroup {
   scope: string;
   label: string;
@@ -29,6 +32,44 @@ const loading = ref(false);
 /** 正在保存/重置的分组键；空串表示空闲。 */
 const busyScope = ref('');
 const busy = computed(() => busyScope.value !== '');
+/** 凭证类输入默认隐藏，允许临时显示以便核对。 */
+const revealed = ref<Record<string, boolean>>({});
+
+function toggleReveal(key: string) {
+  revealed.value[key] = !revealed.value[key];
+}
+
+/** 生成 32 位十六进制随机票据；优先使用浏览器加密随机源。 */
+function generateSecret(key: string) {
+  const bytes = new Uint8Array(16);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = Math.floor(Math.random() * 256);
+    }
+  }
+  drafts.value[key] = Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('');
+}
+
+/** 保存前的本地校验：把后端会拒绝的明显错误直接显示在页面上。 */
+function validateGroup(group: SettingGroup): string {
+  for (const item of group.items) {
+    if (item.kind !== 'str') continue;
+    const text = String(drafts.value[item.key] ?? '').trim();
+    if (!text) continue;
+    if (item.minimum !== null && text.length < item.minimum) {
+      return `「${item.label}」至少需要 ${item.minimum} 个字符`;
+    }
+    if (item.maximum !== null && text.length > item.maximum) {
+      return `「${item.label}」不能超过 ${item.maximum} 个字符`;
+    }
+    if (/[\u0000-\u001f\u007f]/.test(text)) {
+      return `「${item.label}」不能包含控制字符`;
+    }
+  }
+  return '';
+}
 
 /** 操作反馈：按钮旁与顶部提示都在几秒后自动消失，避免成功文案常驻。 */
 const savedScope = ref('');
@@ -94,6 +135,12 @@ async function load() {
 
 /** 只保存当前分类：后端按分组对子集做校验与落库，不影响其他卡片。 */
 async function saveGroup(group: SettingGroup) {
+  const problem = validateGroup(group);
+  if (problem) {
+    error.value = problem;
+    notice.value = '';
+    return;
+  }
   busyScope.value = group.scope;
   error.value = '';
   notice.value = '';
@@ -173,6 +220,9 @@ onMounted(load);
       每个分类卡片有独立的「保存本组 / 重置本组」：保存先校验本组全部字段，任何一项不合法
       都整组拒绝，不会出现一半改了、一半没改；重置只清除本组参数覆盖，不影响其他分类，
       也不删除资产、名单、模型供应商与日志。周期任务间隔与开关保存/重置后立即生效。
+      <br />
+      本页**不记忆未保存的输入**：切换菜单后会重新读取已保存值，避免把「草稿还在」
+      误认为「参数已经生效」。
     </p>
     <LoadingBlock v-if="items.length === 0 && loading" text="正在加载可调设置…" />
   </section>
@@ -203,11 +253,31 @@ onMounted(load);
               <template v-else-if="item.kind === 'str'">
                 <input
                   v-model="drafts[item.key]"
-                  type="text"
+                  :type="item.secret && !revealed[item.key] ? 'password' : 'text'"
                   :maxlength="item.maximum ?? undefined"
-                  placeholder="请输入文本"
+                  :minlength="item.minimum ?? undefined"
+                  :autocomplete="item.secret ? 'new-password' : 'off'"
+                  spellcheck="false"
+                  :placeholder="item.secret ? '输入新票据（留空将清除）' : '请输入文本'"
                 />
-                <span v-if="item.unit" class="muted">{{ item.unit }}</span>
+                <button
+                  v-if="item.secret"
+                  class="ghost small"
+                  type="button"
+                  @click="toggleReveal(item.key)"
+                >
+                  {{ revealed[item.key] ? '隐藏' : '显示' }}
+                </button>
+                <button
+                  v-if="item.secret"
+                  class="ghost small"
+                  type="button"
+                  @click="generateSecret(item.key)"
+                >
+                  生成
+                </button>
+                <span v-if="item.minimum" class="muted">至少 {{ item.minimum }} 字符</span>
+                <span v-else-if="item.unit" class="muted">{{ item.unit }}</span>
               </template>
               <template v-else>
                 <input

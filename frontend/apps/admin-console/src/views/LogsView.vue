@@ -688,8 +688,9 @@ function exportLogs(format: 'csv' | 'json') {
 async function clearFindings() {
   if (
     !globalThis.confirm(
-      '确认清空全部命中记录？\n\n' +
-        '这会同时删除证据索引与证据文件，且不可恢复。\n' +
+      '确认清空「命中记录」中的待处理条目？\n\n' +
+        '「确认仿冒」中的记录会保留，不会被删除。\n' +
+        '这会同时删除被清理条目的证据索引与证据文件，且不可恢复。\n' +
         '举报投稿与举报留痕会保留，但不再关联已删除的命中。',
     )
   ) {
@@ -701,6 +702,7 @@ async function clearFindings() {
   try {
     const result = await api.del<{
       deleted: number;
+      kept_confirmed: number;
       evidence_dirs_removed: number;
       evidence_dirs_failed: number;
     }>('/admin/findings?confirm=true');
@@ -709,11 +711,45 @@ async function clearFindings() {
     const failed = result.evidence_dirs_failed
       ? `（${result.evidence_dirs_failed} 个证据目录清理失败，请查看日志）`
       : '';
-    notice.value = `已清空 ${result.deleted} 条命中记录，清理证据目录 ${result.evidence_dirs_removed} 个${failed}`;
+    notice.value =
+      `已清空 ${result.deleted} 条待处理命中，清理证据目录 ${result.evidence_dirs_removed} 个` +
+      `；保留确认仿冒 ${result.kept_confirmed} 条${failed}`;
     await loadFindings();
     await loadLogs();
   } catch (caught) {
     error.value = caught instanceof ApiError ? caught.message : '清空失败';
+  } finally {
+    busy.value = false;
+  }
+}
+
+/** 批量把「确认仿冒」退回「命中记录」：只改状态，不删除记录与证据。 */
+async function excludeAllConfirmed() {
+  if (
+    !globalThis.confirm(
+      '确认把「确认仿冒」中的全部记录退回「命中记录」？\n\n' +
+        '记录状态会改为「已排除」，之后可在命中列表中重新审核。\n' +
+        '不会删除命中记录、证据、举报留痕或投稿记录。',
+    )
+  ) {
+    return;
+  }
+  busy.value = true;
+  error.value = '';
+  notice.value = '';
+  try {
+    const result = await api.post<{ moved: number }>(
+      '/admin/findings/exclude-confirmed?confirm=true',
+    );
+    findingView.value = 'active';
+    findingStatus.value = '';
+    findingPage.value = 1;
+    collapseAllDetails();
+    notice.value = `已将 ${result.moved} 条确认仿冒记录退回命中记录`;
+    await loadFindings();
+    await loadLogs();
+  } catch (caught) {
+    error.value = caught instanceof ApiError ? caught.message : '批量排除失败';
   } finally {
     busy.value = false;
   }
@@ -959,6 +995,15 @@ onActivated(refreshAll);
           @click="clearFindings"
         >
           清空命中
+        </button>
+        <button
+          v-else
+          class="ghost small danger"
+          type="button"
+          :disabled="busy || findingTotal === 0"
+          @click="excludeAllConfirmed"
+        >
+          排除全部确认
         </button>
       </div>
     </div>
