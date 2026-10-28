@@ -75,7 +75,7 @@
   （信任边界/威胁模型/控制实现/残余风险）、[ANTI-BYPASS](docs/ANTI-BYPASS.md)
   （绕过手法与回归用例）、[HARDENING](docs/HARDENING.md)（部署运维加固清单）、
   [EXTENSIBILITY](docs/EXTENSIBILITY.md)（二期加能力/数据源/任务/接口的落点）。
-* **批量排除确认仿冒**：日志页「确认仿冒」视图新增「排除全部确认」按钮，调用
+* **批量排除确认仿冒**：日志页「确认仿冒」视图新增「排除全部」按钮，调用
   `POST /api/v1/admin/findings/exclude-confirmed?confirm=true`，把所有确认记录退回
   命中列表（状态改为已排除）并同步脱敏投影；必须二次确认，审计记 `finding.review`。
 * **随机主题支持渐变**：约 32% 概率生成多段渐变主题（页面底色、面板与侧栏同时渐变），

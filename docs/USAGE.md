@@ -177,10 +177,10 @@ https://protect.example.com/api/v1/goto?to=<URL 编码后的目标地址>&from=<
 | 排除仿冒 | 单条 | 状态转 `dismissed`，退回命中列表 |
 | 处置 | 单条 | 只做取证与研判报告，不改变结论 |
 | 清空命中 | 命中记录视图 | **二次确认**；只删除待处理记录及其证据，`confirmed/reported/resolved` 全部保留；提示「保留了 N 条已确认」 |
-| 排除全部确认 | 确认仿冒视图 | **二次确认**；把所有确认记录退回命中列表（状态 `dismissed`），接口 `POST /api/v1/admin/findings/exclude-confirmed?confirm=true` |
+| 排除全部 | 确认仿冒视图 | **二次确认**；把所有确认记录退回命中列表（状态 `dismissed`），接口 `POST /api/v1/admin/findings/exclude-confirmed?confirm=true` |
 
 > 为什么清空不删确认记录：确认仿冒是已经定性、可能已经对外留痕的证据，
-> 属于「结论」而不是「待办」。要退回它们请用「排除全部确认」，而不是清空。
+> 属于「结论」而不是「待办」。要退回它们请用「排除全部」，而不是清空。
 
 下方四类日志：**任务 / 审计 / 举报投稿 / 举报留痕**。均支持分页、筛选、关键字与导出：
 
@@ -242,7 +242,7 @@ curl.exe -s -X POST "http://127.0.0.1:8000/api/v1/admin/findings/1/review" `
 # 4) 清空待处理命中（保留已确认）
 curl.exe -s -X DELETE "http://127.0.0.1:8000/api/v1/admin/findings?confirm=true"
 
-# 5) 批量排除全部确认（退回命中列表）
+# 5) 批量排除全部（退回命中列表）
 curl.exe -s -X POST "http://127.0.0.1:8000/api/v1/admin/findings/exclude-confirmed?confirm=true"
 
 # 6) 导出最近 7 天审计（CSV）

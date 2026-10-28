@@ -1003,7 +1003,7 @@ onActivated(refreshAll);
           :disabled="busy || findingTotal === 0"
           @click="excludeAllConfirmed"
         >
-          排除全部确认
+          排除全部
         </button>
       </div>
     </div>
