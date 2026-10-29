@@ -256,7 +256,7 @@ async def clear_findings(
     return admin.clear_findings(client_key=client_key)
 
 
-@router.post("/api/v1/admin/findings/exclude-confirmed", summary="排除全部确认仿冒")
+@router.post("/api/v1/admin/findings/exclude-confirmed", summary="排除全部仿冒")
 async def exclude_confirmed_findings(
     admin: AdminServiceDep,
     client_key: ClientKeyDep,
