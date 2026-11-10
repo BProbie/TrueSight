@@ -73,6 +73,9 @@ async def logs(
     channel: Annotated[str, Query(description="举报通道过滤")] = "",
     keyword: Annotated[str, Query(description="关键词（目标 / 摘要 / 动作等）")] = "",
     days: Annotated[int | None, Query(ge=1, le=365, description="只看最近 N 天")] = None,
+    open_only: Annotated[
+        bool, Query(description="举报投稿只看待处理（received / auto_verified / pending_review）")
+    ] = False,
 ) -> dict[str, object]:
     """按类别分页返回只读日志记录。"""
     page = admin.logs_page(
@@ -84,6 +87,7 @@ async def logs(
         channel=channel,
         keyword=keyword,
         window_days=days,
+        open_only=open_only,
     )
     return {
         "kind": kind,
@@ -109,6 +113,7 @@ async def export_logs(
     channel: Annotated[str, Query(description="举报通道过滤")] = "",
     keyword: Annotated[str, Query(description="关键词过滤")] = "",
     days: Annotated[int | None, Query(ge=1, le=365, description="只导出最近 N 天")] = None,
+    open_only: Annotated[bool, Query(description="举报投稿只看待处理")] = False,
 ) -> Response:
     """按当前筛选条件下载日志导出文件。
 
@@ -124,6 +129,7 @@ async def export_logs(
         channel=channel,
         keyword=keyword,
         window_days=days,
+        open_only=open_only,
         client_key=client_key,
     )
     headers = {
@@ -314,6 +320,19 @@ async def dispose_finding(
         confirm_abuse=payload.confirm_abuse,
         client_key=client_key,
     )
+
+
+@router.post("/api/v1/admin/findings/{finding_id}/process", summary="确定处理确认仿冒")
+async def process_finding(
+    finding_id: int,
+    admin: AdminServiceDep,
+    client_key: ClientKeyDep,
+    confirm: Annotated[bool, Query(description="必须显式传 true 才执行")] = False,
+) -> dict[str, object]:
+    """对已确认仿冒执行报告 + 演练留痕；必须显式确认，重复调用幂等。"""
+    if not confirm:
+        raise InputError("确定处理必须显式确认（confirm=true）")
+    return await admin.process_finding(finding_id, client_key=client_key)
 
 
 @router.get("/api/v1/admin/abuse", summary="举报留痕列表")

@@ -26,12 +26,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -53,6 +55,7 @@ from app.db.enums import (
     AssetKind,
     FindingSource,
     FindingStatus,
+    Intent,
     ListEntryKind,
     ListType,
     LlmPurpose,
@@ -88,7 +91,8 @@ from app.llm.assembly import (
 from app.scheduler.service import SchedulerService
 from app.services.abuse import AbuseService
 from app.services.disposition import DispositionService
-from app.services.findings import FindingRecorder, sync_dashboard_event
+from app.services.findings import FindingRecorder, fingerprint_for, sync_dashboard_event
+from app.services.list_import import MAX_LINES, parse_list_file
 from app.services.lists import ListRepository
 from app.services.log_export import (
     DEFAULT_EXPORT_ROWS,
@@ -99,7 +103,8 @@ from app.services.log_export import (
     to_csv,
     to_json,
 )
-from app.services.settings_store import SettingsStore, is_secret_setting
+from app.services.plans import EntitlementService
+from app.services.settings_store import DEFAULT_TENANT_ID, SettingsStore, is_secret_setting
 from app.utils.urls import normalize_url
 
 logger = get_logger(__name__)
@@ -118,10 +123,17 @@ ACTION_ASSET_DELETE = "asset.delete"
 ACTION_LIST_CREATE = "list.create"
 ACTION_LIST_UPDATE = "list.update"
 ACTION_LIST_DELETE = "list.delete"
+ACTION_LIST_BATCH_CREATE = "list.batch_create"
+ACTION_LIST_BATCH_DELETE = "list.batch_delete"
+ACTION_LIST_IMPORT = "list.import"
 ACTION_LOG_EXPORT = "log.export"
 ACTION_FINDING_REVIEW = "finding.review"
 ACTION_FINDING_DISPOSE = "finding.dispose"
 ACTION_FINDING_CLEAR = "finding.clear"
+ACTION_FINDING_PROCESS = "finding.process"
+ACTION_INTEL_CLIENT_CREATE = "intel.client_create"
+ACTION_INTEL_CLIENT_DISABLE = "intel.client_disable"
+ACTION_INTEL_FETCH = "intel.fetch"
 ACTION_ABUSE_CONFIRM = "abuse.confirm"
 ACTION_SUBMISSION_REVIEW = "submission.review"
 ACTION_TASK_RUN = "task.run"
@@ -184,6 +196,8 @@ class AdminService:
         disposition: DispositionService | None = None,
         secret_box: SecretBox | None = None,
         folder_opener: Callable[[Path], None] | None = None,
+        entitlements: EntitlementService | None = None,
+        tenant_id: int = DEFAULT_TENANT_ID,
     ) -> None:
         self._settings = settings
         self._database = database
@@ -198,6 +212,9 @@ class AdminService:
         self._secret_box = secret_box or security.secret_box
         # 打开目录属于系统行为，测试注入假实现，生产用平台默认文件管理器。
         self._folder_opener = folder_opener or _open_folder
+        # 套餐配额：单机部署为内部无限配额；托管部署由套餐/覆盖裁决。
+        self._entitlements = entitlements
+        self._tenant_id = tenant_id
 
     # -- 首页 -------------------------------------------------------------
 
@@ -271,7 +288,10 @@ class AdminService:
                     else {"evidence": False, "reporting": False, "abuse": False}
                 ),
             },
-            "warnings": self._settings.security_warnings(),
+            "warnings": [
+                *self._settings.security_warnings(),
+                *self._settings.compatibility_warnings(),
+            ],
         }
 
     def capabilities(self) -> list[dict[str, Any]]:
@@ -562,12 +582,18 @@ class AdminService:
         :raises InputError: 资产值不是合法域名。
         """
         normalized = _normalize_asset(value)
-        with self._database.session_scope() as session:
+        # 配额临界区：统计与插入必须串行，否则并发请求可以一起越过上限。
+        guard = self._entitlements.asset_guard() if self._entitlements else nullcontext()
+        with guard, self._database.session_scope() as session:
             existing = session.execute(
                 select(ProtectedAsset).where(ProtectedAsset.value == normalized)
             ).scalar_one_or_none()
             if existing is not None:
                 raise ConflictError("该资产已存在", detail={"value": normalized})
+
+            if self._entitlements is not None:
+                used = int(session.scalar(select(func.count()).select_from(ProtectedAsset)) or 0)
+                self._entitlements.assert_asset_quota_in_session(session, self._tenant_id, used)
 
             record = ProtectedAsset(
                 kind=kind,
@@ -784,6 +810,146 @@ class AdminService:
             actor=actor,
         )
         return view
+
+    def add_list_entries_batch(
+        self,
+        *,
+        list_type: ListType,
+        kind: ListEntryKind,
+        values: Sequence[str],
+        reason: str = "",
+        expires_at: datetime | None = None,
+        client_key: str = "",
+        actor: str = "local-admin",
+        audit_action: str = ACTION_LIST_BATCH_CREATE,
+    ) -> dict[str, Any]:
+        """批量新增名单条目：一次事务、一次缓存失效、一份审计。
+
+        与逐条调用 ``add_list_entry`` 的区别不只是快：批量导入 1000 条时，
+        逐条会触发 1000 次缓存失效与 1000 条审计，既慢又难追溯。
+        """
+        cleaned, invalid = _normalize_batch_values(values)
+        if not cleaned:
+            raise InputError("没有可新增的有效条目", detail={"invalid": invalid})
+        with self._database.session_scope() as session:
+            existing = set(
+                session.execute(
+                    select(ListEntry.value).where(
+                        ListEntry.list_type == list_type,
+                        ListEntry.kind == kind,
+                        ListEntry.value.in_(cleaned),
+                    )
+                ).scalars()
+            )
+            added_values = [value for value in cleaned if value not in existing]
+            for value in added_values:
+                session.add(
+                    ListEntry(
+                        list_type=list_type,
+                        kind=kind,
+                        value=value,
+                        reason=reason[:255],
+                        expires_at=expires_at,
+                        enabled=True,
+                    )
+                )
+        self._lists.invalidate()
+        self._audit(
+            audit_action,
+            target=list_type.value,
+            detail={
+                "kind": kind.value,
+                "added": len(added_values),
+                "skipped": len(cleaned) - len(added_values),
+                "invalid": invalid,
+            },
+            client_key=client_key,
+            actor=actor,
+        )
+        return {
+            "added": len(added_values),
+            "skipped": len(cleaned) - len(added_values),
+            "invalid": invalid,
+            "total": len(cleaned),
+        }
+
+    def delete_list_entries_batch(
+        self,
+        *,
+        ids: Sequence[int],
+        client_key: str = "",
+        actor: str = "local-admin",
+    ) -> dict[str, Any]:
+        """批量删除名单条目（只删除真实条目，不触碰受保护资产）。"""
+        clean_ids = sorted({int(item) for item in ids if int(item) > 0})
+        if not clean_ids:
+            raise InputError("至少提供一个正整数条目 id")
+        with self._database.session_scope() as session:
+            rows = list(
+                session.execute(select(ListEntry).where(ListEntry.id.in_(clean_ids))).scalars()
+            )
+            snapshot = [{"id": row.id, "value": row.value} for row in rows[:100]]
+            for row in rows:
+                session.delete(row)
+        self._lists.invalidate()
+        self._audit(
+            ACTION_LIST_BATCH_DELETE,
+            target="batch",
+            detail={
+                "requested": len(clean_ids),
+                "deleted": len(rows),
+                "missing": len(clean_ids) - len(rows),
+                "sample": snapshot,
+            },
+            client_key=client_key,
+            actor=actor,
+        )
+        return {"deleted": len(rows), "missing": len(clean_ids) - len(rows)}
+
+    def import_list_entries(
+        self,
+        *,
+        filename: str,
+        content: bytes,
+        list_type: ListType,
+        kind: ListEntryKind,
+        reason: str = "",
+        dry_run: bool = False,
+        client_key: str = "",
+        actor: str = "local-admin",
+    ) -> dict[str, Any]:
+        """解析并导入名单文件；``dry_run`` 只预览不落库。"""
+        values = parse_list_file(filename, content)
+        if dry_run:
+            with self._database.session_scope() as session:
+                existing = set(
+                    session.execute(
+                        select(ListEntry.value).where(
+                            ListEntry.list_type == list_type,
+                            ListEntry.kind == kind,
+                            ListEntry.value.in_(values),
+                        )
+                    ).scalars()
+                )
+            added = [value for value in values if value not in existing]
+            return {
+                "dry_run": True,
+                "total": len(values),
+                "added": len(added),
+                "skipped": len(values) - len(added),
+                "invalid": 0,
+                "preview": values[:20],
+            }
+        result = self.add_list_entries_batch(
+            list_type=list_type,
+            kind=kind,
+            values=values,
+            reason=reason,
+            client_key=client_key,
+            actor=actor,
+            audit_action=ACTION_LIST_IMPORT,
+        )
+        return {"dry_run": False, "filename": filename, **result, "preview": values[:20]}
 
     def update_list_entry(
         self,
@@ -1224,15 +1390,18 @@ class AdminService:
     def exclude_confirmed_findings(
         self, *, client_key: str = "", actor: str = "local-admin"
     ) -> dict[str, Any]:
-        """把全部「确认仿冒」记录退回「命中记录」（状态改为已排除）。
+        """把「确认仿冒」且**尚未处理**的记录退回「命中记录」。
 
-        这是批量版的「排除仿冒」：只改状态与审核人，不删除记录、证据或
-        举报留痕；公网看板投影同步更新为 ``dismissed``。
+        已确定处理的记录已经产生研判报告与举报留痕，属于已经发生的处置动作；
+        批量撤回会制造「报过又退回」的语义矛盾，因此必须逐条显式撤销。
         """
         with self._database.session_scope() as session:
             rows = list(
                 session.execute(
-                    select(Finding).where(Finding.status == FindingStatus.CONFIRMED)
+                    select(Finding).where(
+                        Finding.status == FindingStatus.CONFIRMED,
+                        Finding.processed_at.is_(None),
+                    )
                 ).scalars()
             )
             reviewed_at = utcnow()
@@ -1393,6 +1562,134 @@ class AdminService:
         )
         return outcome.as_dict()
 
+    async def process_finding(
+        self,
+        finding_id: int,
+        *,
+        actor: str = "local-admin",
+        client_key: str = "",
+    ) -> dict[str, Any]:
+        """确认仿冒后的「确定处理」：取证/报告/举报留痕一条链。
+
+        语义边界
+        --------
+        * **只处理 confirmed**：未确认的命中先走人工审核，避免把误报直接对外处置；
+        * **幂等**：已处理的记录再次点击直接返回上次结果，不会重复生成留痕；
+        * **可重试**：处置过程中失败会把状态记为 ``failed`` 并保留错误类型
+          （不写异常原文，避免把内部信息带进界面），下次点击可重新执行；
+        * **不伪造对外动作**：举报留痕仍是 ``dry_run``，真实发送需要单独的
+          ``abuse/{id}/confirm`` 人工确认。
+        """
+        if self._disposition is None:
+            raise ConflictError("本部署未装配命中处置能力")
+
+        with self._database.session_scope() as session:
+            finding = session.get(Finding, finding_id)
+            if finding is None:
+                raise NotFoundError("命中记录不存在", detail={"finding_id": finding_id})
+            if finding.status is not FindingStatus.CONFIRMED:
+                raise InputError(
+                    "只有「确认仿冒」的命中可以确定处理",
+                    detail={"finding_id": finding_id, "status": finding.status.value},
+                )
+            if finding.processed_at is not None:
+                view = _finding_view(finding, with_report=False)
+                trace = dict(finding.processing_trace or {})
+                return {**view, "processing": trace, "already_processed": True}
+            finding.processing_state = "processing"
+            finding.processing_trace = {
+                "started_at": utcnow().isoformat() + "Z",
+                "steps": [],
+            }
+            session.flush()
+
+        started_at = utcnow()
+        try:
+            outcome = await self.dispose_finding(
+                finding_id,
+                # 取证会访问目标站点；「确定处理」默认只做报告与演练留痕，
+                # 需要取证时仍可在命中详情里单独执行，避免一次点击触发外呼。
+                collect_evidence=False,
+                create_report=True,
+                submit_abuse=True,
+                confirm_abuse=False,
+                actor=actor,
+                client_key=client_key,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self._mark_processing_failed(finding_id, started_at, exc)
+            self._audit(
+                ACTION_FINDING_PROCESS,
+                target=str(finding_id),
+                detail={"status": "failed", "error_type": type(exc).__name__},
+                client_key=client_key,
+                actor=actor,
+            )
+            log_event(
+                logger,
+                logging.WARNING,
+                "命中确定处理失败",
+                finding_id=finding_id,
+                error_type=type(exc).__name__,
+            )
+            raise
+
+        finished_at = utcnow()
+        trace = {
+            **outcome,
+            "started_at": started_at.isoformat() + "Z",
+            "finished_at": finished_at.isoformat() + "Z",
+            "duration_ms": max(0, int((finished_at - started_at).total_seconds() * 1000)),
+        }
+        with self._database.session_scope() as session:
+            finding = session.get(Finding, finding_id)
+            if finding is None:
+                raise NotFoundError("命中记录不存在", detail={"finding_id": finding_id})
+            finding.processed_at = finished_at
+            finding.processed_by = actor
+            finding.processing_state = "processed"
+            finding.processing_trace = trace
+            session.flush()
+            view = _finding_view(finding, with_report=False)
+
+        self._audit(
+            ACTION_FINDING_PROCESS,
+            target=str(finding_id),
+            detail={
+                "degraded": bool(outcome.get("degraded")),
+                "skipped": list(outcome.get("skipped", [])),
+            },
+            client_key=client_key,
+            actor=actor,
+        )
+        log_event(
+            logger,
+            logging.INFO,
+            "命中已确定处理",
+            finding_id=finding_id,
+            degraded=bool(outcome.get("degraded")),
+            actor=actor,
+        )
+        return {**view, "processing": outcome, "already_processed": False}
+
+    def _mark_processing_failed(
+        self, finding_id: int, started_at: datetime, exc: Exception
+    ) -> None:
+        """记录失败状态；只存异常类型，绝不把异常原文写进数据库或界面。"""
+        with self._database.session_scope() as session:
+            finding = session.get(Finding, finding_id)
+            if finding is None:
+                return
+            finding.processing_state = "failed"
+            finding.processing_trace = {
+                "started_at": started_at.isoformat() + "Z",
+                "finished_at": utcnow().isoformat() + "Z",
+                "error_type": type(exc).__name__,
+                "degraded": True,
+            }
+
     def abuse_records(self, *, limit: int = DEFAULT_LIMIT) -> list[dict[str, Any]]:
         """举报留痕列表。"""
         if self._abuse is None:
@@ -1425,9 +1722,10 @@ class AdminService:
     ) -> dict[str, Any]:
         """人工审核举报投稿：``accepted`` 确认仿冒，``rejected`` 排除。
 
-        采纳投稿时，如果投稿已经关联命中记录，则同步把该命中标记为
-        「已确认仿冒」，让确认列表与命中列表保持一致；没有关联命中时
-        只更新投稿状态，不凭空造一条命中（避免没有证据的定性）。
+        采纳投稿时**一定会有一条确认仿冒记录**：已关联命中就直接确认；
+        没有关联命中则按举报域名补建一条（来源 ``report``），否则用户点了
+        「确认仿冒」却在确认列表里找不到任何条目，是最容易让人怀疑系统坏掉的体验。
+        补建记录只使用举报本身的信息，不伪造证据或评分。
 
         :raises InputError: 未知的审核结论。
         :raises NotFoundError: 投稿不存在。
@@ -1449,15 +1747,15 @@ class AdminService:
             submission.reviewed_at = reviewed_at
             submission.reviewed_by = actor
             finding_view: dict[str, Any] | None = None
-            if target_status is SubmissionStatus.ACCEPTED and submission.finding_id is not None:
-                finding = session.get(Finding, submission.finding_id)
-                if finding is not None:
-                    finding.status = FindingStatus.CONFIRMED
-                    finding.reviewed_at = reviewed_at
-                    finding.reviewed_by = actor
-                    session.flush()
-                    sync_dashboard_event(session, finding)
-                    finding_view = _finding_view(finding, with_report=False)
+            if target_status is SubmissionStatus.ACCEPTED:
+                finding = _submission_finding(session, submission, reviewed_at)
+                finding.status = FindingStatus.CONFIRMED
+                finding.reviewed_at = reviewed_at
+                finding.reviewed_by = actor
+                submission.finding_id = finding.id
+                session.flush()
+                sync_dashboard_event(session, finding)
+                finding_view = _finding_view(finding, with_report=False)
             session.flush()
             view = _submission_view(submission)
         view["finding"] = finding_view
@@ -1514,6 +1812,7 @@ class AdminService:
         channel: str = "",
         keyword: str = "",
         window_days: int | None = None,
+        open_only: bool = False,
     ) -> list[dict[str, Any]]:
         """日志页：按类别返回只读记录（兼容旧调用；分页请用 :meth:`logs_page`）。"""
         return self.logs_page(
@@ -1525,6 +1824,7 @@ class AdminService:
             channel=channel,
             keyword=keyword,
             window_days=window_days,
+            open_only=open_only,
         )["items"]
 
     def logs_page(
@@ -1538,8 +1838,12 @@ class AdminService:
         channel: str = "",
         keyword: str = "",
         window_days: int | None = None,
+        open_only: bool = False,
     ) -> dict[str, Any]:
         """日志分页查询（支持状态 / 动作 / 通道 / 关键词 / 时间范围过滤）。
+
+        ``open_only`` 只对举报投稿生效：只看仍待处理的投稿，已采纳/已驳回
+        的留痕默认从工作列表移出（需要时显式查全部）。
 
         :raises InputError: 未知类别或非法的枚举过滤值。
         """
@@ -1550,6 +1854,7 @@ class AdminService:
             channel=channel,
             keyword=keyword,
             window_days=window_days,
+            open_only=open_only,
         )
         size = _clamp(limit)
         start = max(0, offset)
@@ -1579,6 +1884,7 @@ class AdminService:
         channel: str = "",
         keyword: str = "",
         window_days: int | None = None,
+        open_only: bool = False,
         client_key: str = "",
         actor: str = "local-admin",
     ) -> dict[str, Any]:
@@ -1600,6 +1906,7 @@ class AdminService:
             channel=channel,
             keyword=keyword,
             window_days=window_days,
+            open_only=open_only,
         )
         with self._database.session_scope() as session:
             rows = list(
@@ -1871,6 +2178,24 @@ class AdminService:
         """审计日志（``logs`` 的便捷写法）。"""
         return self.logs(kind="audit", limit=limit)
 
+    def audit(
+        self,
+        action: str,
+        *,
+        target: str = "",
+        detail: Mapping[str, Any] | None = None,
+        client_key: str = "",
+        actor: str = "local-admin",
+    ) -> None:
+        """公开的审计入口（供情报 feed 等其他服务复用同一套脱敏与容错）。"""
+        self._audit(
+            action,
+            target=target,
+            detail=detail,
+            client_key=client_key,
+            actor=actor,
+        )
+
     def _audit(
         self,
         action: str,
@@ -1989,11 +2314,17 @@ def _finding_view(record: Finding, *, with_report: bool) -> dict[str, Any]:
         "last_seen_at": record.last_seen_at.isoformat() + "Z",
         "reviewed_at": record.reviewed_at.isoformat() + "Z" if record.reviewed_at else None,
         "reviewed_by": record.reviewed_by,
+        # 确定处理是确认仿冒之上的动作标记；未处理时统一返回 none。
+        "processing_state": record.processing_state or "none",
+        "processed_at": record.processed_at.isoformat() + "Z" if record.processed_at else None,
+        "processed_by": record.processed_by or "",
+        "processing_degraded": bool((record.processing_trace or {}).get("degraded")),
     }
     if with_report:
         # 报告正文含模型生成的文本，前端必须按受控 Markdown/纯文本渲染。
         view["report_markdown"] = record.report_markdown
         view["score_factors"] = dict(record.score_factors or {})
+        view["processing_trace"] = dict(record.processing_trace or {})
     return view
 
 
@@ -2054,11 +2385,49 @@ def _abuse_view(record: AbuseReportRecord) -> dict[str, Any]:
     }
 
 
+def _submission_finding(session: Any, submission: ReportSubmission, moment: datetime) -> Finding:
+    """取投稿对应的命中；没有就按举报域名补建一条。
+
+    只使用投稿自身信息，不伪造证据：``score=60`` 仅用于表达「人工确认」，
+    ``rationale`` 明确写明来源，避免把举报当成检测结论。
+    """
+    finding: Finding | None = None
+    if submission.finding_id is not None:
+        finding = session.get(Finding, submission.finding_id)
+    if finding is None:
+        fingerprint = fingerprint_for(submission.target_domain)
+        finding = session.execute(
+            select(Finding).where(Finding.fingerprint == fingerprint)
+        ).scalar_one_or_none()
+        if finding is None:
+            finding = Finding(
+                fingerprint=fingerprint,
+                domain=submission.target_domain,
+                url=submission.target_url or f"https://{submission.target_domain}/",
+                protected_asset="",
+                content_accessible=None,
+                source=FindingSource.REPORT,
+                status=FindingStatus.CONFIRMED,
+                risk_level=RiskLevel.MEDIUM,
+                intent=Intent.UNKNOWN,
+                score=60,
+                score_factors={"source": "submission_review"},
+                rationale=["举报投稿经人工确认"],
+                first_seen_at=moment,
+                last_seen_at=moment,
+            )
+            session.add(finding)
+            session.flush()
+    return finding
+
+
 def _submission_view(record: ReportSubmission) -> dict[str, Any]:
     return {
         "id": record.id,
         "target_domain": record.target_domain,
         "target_url": record.target_url,
+        # 举报人填写的补充说明：列表只展示，不参与自动判定；前端负责截断。
+        "note": record.note or "",
         "status": record.status.value,
         "finding_id": record.finding_id,
         "auto_verdict": dict(record.auto_verdict or {}),
@@ -2073,6 +2442,28 @@ def _submission_view(record: ReportSubmission) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # 辅助
 # ---------------------------------------------------------------------------
+
+
+def _normalize_batch_values(values: Sequence[str]) -> tuple[list[str], int]:
+    """规范化批量值：去空、去重、限长；返回 ``(有效值, 非法数)``。"""
+    if len(values) > MAX_LINES:
+        raise InputError(
+            f"单次最多 {MAX_LINES} 条",
+            detail={"count": len(values), "max_lines": MAX_LINES},
+        )
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    invalid = 0
+    for raw in values:
+        value = (raw or "").strip().lower()
+        if not value or len(value) > 512:
+            invalid += 1
+            continue
+        if value in seen:
+            continue
+        seen.add(value)
+        cleaned.append(value)
+    return cleaned, invalid
 
 
 def _count(session: Any, model: Any, *conditions: Any) -> int:
@@ -2236,6 +2627,7 @@ def _log_query(
     channel: str = "",
     keyword: str = "",
     window_days: int | None = None,
+    open_only: bool = False,
 ) -> tuple[Any, list[Any], Any, Any]:
     """按日志类别构造查询：返回 ``(模型, 条件, 排序, 视图函数)``。
 
@@ -2299,6 +2691,17 @@ def _log_query(
         status_value = _enum_filter(SubmissionStatus, status, "投稿状态")
         if status_value is not None:
             conditions.append(ReportSubmission.status == status_value)
+        elif open_only:
+            # 默认工作列表只看仍待处理的投稿；已采纳/已驳回留在库里供追溯。
+            conditions.append(
+                ReportSubmission.status.in_(
+                    [
+                        SubmissionStatus.RECEIVED,
+                        SubmissionStatus.AUTO_VERIFIED,
+                        SubmissionStatus.PENDING_REVIEW,
+                    ]
+                )
+            )
         if text:
             conditions.append(
                 or_(
@@ -2421,6 +2824,8 @@ def _self_checks(settings: Settings) -> list[dict[str, Any]]:
     checks: list[dict[str, Any]] = []
     for warning in settings.security_warnings():
         checks.append({"name": "配置安全", "ok": False, "detail": warning})
+    for warning in settings.compatibility_warnings():
+        checks.append({"name": "配置兼容性", "ok": False, "detail": warning})
     if settings.is_local:
         checks.append(
             {"name": "运行模式", "ok": True, "detail": "本地模式：全功能可用，数据不出本机。"}
@@ -2445,9 +2850,16 @@ __all__ = [
     "ACTION_ASSET_UPDATE",
     "ACTION_FINDING_CLEAR",
     "ACTION_FINDING_DISPOSE",
+    "ACTION_FINDING_PROCESS",
     "ACTION_FINDING_REVIEW",
+    "ACTION_INTEL_CLIENT_CREATE",
+    "ACTION_INTEL_CLIENT_DISABLE",
+    "ACTION_INTEL_FETCH",
+    "ACTION_LIST_BATCH_CREATE",
+    "ACTION_LIST_BATCH_DELETE",
     "ACTION_LIST_CREATE",
     "ACTION_LIST_DELETE",
+    "ACTION_LIST_IMPORT",
     "ACTION_LIST_UPDATE",
     "ACTION_LOG_EXPORT",
     "ACTION_PROVIDER_CREATE",

@@ -30,7 +30,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.core.config import Settings
@@ -70,6 +70,11 @@ def admin_console_dist(settings: Settings) -> Path:
     return settings.frontend_dist_path("admin-console")
 
 
+def root_console_dist(settings: Settings) -> Path:
+    """A 端平台控制台构建产物目录（仅 internal 构建存在）。"""
+    return settings.frontend_dist_path("root-console")
+
+
 def mount_frontends(app: FastAPI, settings: Settings) -> dict[str, bool]:
     """按「产物是否存在」挂载前端；返回各前端是否挂载成功。
 
@@ -77,11 +82,27 @@ def mount_frontends(app: FastAPI, settings: Settings) -> dict[str, bool]:
     Starlette 按注册顺序匹配，根路径挂载会吞掉它之后注册的一切，
     顺序写反会让 ``/admin`` 落到公网侧产物里去找文件（表现为 404）。
     """
-    mounted = {"web_client": False, "admin_console": False}
+    mounted = {"web_client": False, "admin_console": False, "root_console": False}
+
+    if settings.is_internal:
+        # A 端最先挂载：路径最具体，且 business 构建根本不会走到这里。
+        root_dist = root_console_dist(settings)
+        if (root_dist / "index.html").is_file():
+            app.get("/root", include_in_schema=False)(_redirect("/root/"))
+            app.mount(
+                "/root",
+                FrontendStaticFiles(directory=root_dist, html=True),
+                name="root-console",
+            )
+            mounted["root_console"] = True
+            log_event(logger, 20, "已挂载平台控制台前端", path=str(root_dist))
+        else:
+            log_event(logger, 30, "未找到平台控制台前端产物，跳过挂载", path=str(root_dist))
 
     if settings.is_local:
         admin_dist = admin_console_dist(settings)
         if (admin_dist / "index.html").is_file():
+            app.get("/admin", include_in_schema=False)(_redirect("/admin/"))
             app.mount(
                 "/admin", FrontendStaticFiles(directory=admin_dist, html=True), name="admin-console"
             )
@@ -115,9 +136,19 @@ def _index_handler(index: Path) -> Callable[[], FileResponse]:
     return _serve
 
 
+def _redirect(target: str) -> Callable[[], RedirectResponse]:
+    """把无尾斜杠的入口重定向到带斜杠路径（StaticFiles 只认后者）。"""
+
+    def _go() -> RedirectResponse:
+        return RedirectResponse(url=target, status_code=307)
+
+    return _go
+
+
 __all__ = [
     "WEB_CLIENT_SPA_PATHS",
     "admin_console_dist",
     "mount_frontends",
+    "root_console_dist",
     "web_client_dist",
 ]

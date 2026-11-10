@@ -28,10 +28,11 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from app import __version__
 from app.api.router import build_api_router
 from app.context import AppContext, build_context
+from app.core.auth_guard import AdminAuthMiddleware, PlatformAuthMiddleware
 from app.core.config import Settings, get_settings
 from app.core.errors import RateLimitedError, TrueSightError
 from app.core.http_security import SecurityHeadersMiddleware
-from app.core.logging import configure_logging, get_logger
+from app.core.logging import configure_logging, get_logger, log_event
 from app.core.site_config import SiteConfig, load_site_config
 from app.schemas.common import HealthResponse
 from app.services.findings import backfill_dashboard_projection
@@ -51,6 +52,38 @@ def _error_response(exc: TrueSightError, *, expose_internal: bool) -> JSONRespon
         content={"error": exc.to_dict(expose_internal=expose_internal)},
         headers=headers or None,
     )
+
+
+def _bootstrap_platform(context: AppContext, settings: Settings) -> None:
+    """确保 A 端平台租户存在，并按部署配置幂等创建首个管理员。
+
+    不在接口里提供「平台初始化」：那等于把最高权限交给第一个访问者。
+    未配置凭据时只创建租户并留下明确告警 —— 宁可不开放 A 端，也不留后门。
+    """
+    config = settings.platform
+    context.accounts.ensure_tenant(
+        config.tenant_slug,
+        config.tenant_name,
+        plan_code="internal",
+        allow_reserved=True,
+    )
+    password = config.bootstrap_password.get_secret_value() if config.bootstrap_password else ""
+    if not config.bootstrap_username.strip() or not password:
+        log_event(
+            logger,
+            30,
+            "未配置平台初始管理员，A 端暂不可登录",
+            hint="设置 TRUESIGHT_PLATFORM__BOOTSTRAP_USERNAME / __BOOTSTRAP_PASSWORD",
+        )
+        return
+    created = context.accounts.ensure_platform_admin(
+        config.bootstrap_username,
+        password,
+        tenant_slug=config.tenant_slug,
+        tenant_name=config.tenant_name,
+    )
+    if created is not None:
+        log_event(logger, 20, "平台初始管理员已创建", username=created["username"])
 
 
 def create_app(
@@ -92,6 +125,20 @@ def create_app(
         if effective_settings.is_local:
             # 单机部署场景下自动建表；生产环境应改用 `alembic upgrade head`。
             effective_context.database.create_all()
+            # 账号体系依赖默认租户：建表后立即确保存在，后续所有登录/会话
+            # 都能拿到稳定的租户边界（单机部署即「默认租户」）。
+            effective_context.accounts.ensure_default_tenant()
+            # 套餐是权益解析的前提：没有版本记录就无法判定配额，启动时幂等补齐。
+            effective_context.entitlements.ensure_default_plans()
+            if effective_settings.is_internal:
+                _bootstrap_platform(effective_context, effective_settings)
+            if effective_settings.auth.enabled and effective_context.accounts.setup_required():
+                log_event(
+                    logger,
+                    30,
+                    "系统尚未初始化管理员账号，请访问管理后台完成初始化",
+                    endpoint="/api/v1/auth/setup",
+                )
             # 升级前已有的命中没有公网看板投影；启动时幂等补齐，避免看板长期为 0。
             backfilled = backfill_dashboard_projection(effective_context.database)
             if backfilled:
@@ -126,6 +173,21 @@ def create_app(
     )
     app.state.context = effective_context
     app.state.site_config = effective_site
+
+    # 登录守卫：仅当 ``auth.require_login`` 开启时生效，按路径前缀统一保护
+    # 管理接口。放在 TrustedHost / 安全头之前添加，保证那两个中间件仍处于外层
+    # （401/403 响应也要带安全头，且 Host 校验先于会话解析）。
+    if effective_settings.is_internal:
+        app.add_middleware(
+            PlatformAuthMiddleware,
+            settings=effective_settings,
+            accounts=effective_context.accounts,
+        )
+    app.add_middleware(
+        AdminAuthMiddleware,
+        settings=effective_settings,
+        accounts=effective_context.accounts,
+    )
 
     # 允许的 Host 为空表示不启用限制（单机/局域网默认）；配置后由 Starlette
     # 直接拒绝伪造 Host 的请求，避免票据与跳转链接被 Host 头污染。

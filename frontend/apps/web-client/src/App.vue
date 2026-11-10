@@ -204,16 +204,17 @@ onUnmounted(() => {
         </div>
       </button>
 
+      <div class="sidebar-divider" aria-hidden="true"></div>
+
       <nav class="side-nav">
         <button
-          v-for="(tab, index) in tabs"
+          v-for="tab in tabs"
           :key="tab.key"
           class="nav-item"
           :class="{ active: active === tab.key }"
           type="button"
           @click="active = tab.key"
         >
-          <span class="nav-index">{{ String(index + 1).padStart(2, '0') }}</span>
           <span>{{ tab.label }}</span>
         </button>
       </nav>

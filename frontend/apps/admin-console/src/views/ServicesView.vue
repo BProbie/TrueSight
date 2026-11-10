@@ -11,6 +11,7 @@ import {
   api,
   FINDING_STATUS_LABELS,
   formatBytes,
+  formatIntervalSeconds,
   formatTime,
   intentLabel,
   RISK_LABELS,
@@ -531,7 +532,7 @@ onActivated(load);
         <thead>
           <tr>
             <th>任务</th>
-            <th>间隔（分钟）</th>
+            <th>间隔</th>
             <th>下次触发</th>
             <th>已排期</th>
           </tr>
@@ -542,7 +543,10 @@ onActivated(load);
               {{ taskLabels[job.kind] ?? job.kind }}
               <div class="muted">{{ job.kind }}</div>
             </td>
-            <td>{{ job.interval_minutes ?? '—' }}</td>
+            <td>
+              {{ job.interval_seconds ?? '—' }} 秒
+              <div class="muted">{{ formatIntervalSeconds(job.interval_seconds) }}</div>
+            </td>
             <td class="muted">{{ formatTime(job.next_run_at) }}</td>
             <td>
               <span class="badge" :class="job.scheduled ? 'ok' : 'muted'">
@@ -717,7 +721,7 @@ onActivated(load);
             </div>
           </div>
 
-          <table>
+          <table class="expandable-table">
             <thead>
               <tr>
                 <th>域名</th>
@@ -732,7 +736,12 @@ onActivated(load);
             </thead>
             <tbody>
               <template v-for="finding in taskResults" :key="finding.id">
-                <tr :class="{ 'row-expanded': expandedTaskIds.has(finding.id) }">
+                <tr
+                  :class="{
+                    'row-expanded': expandedTaskIds.has(finding.id),
+                    'row-dismissed': finding.status === 'dismissed',
+                  }"
+                >
                   <td>
                     {{ finding.domain }}
                     <div class="muted">{{ finding.url || '—' }}</div>

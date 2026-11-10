@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from app.core.config import Settings
 from app.core.degradation import CapabilityRegistry
@@ -40,16 +41,23 @@ from app.llm.registry import LlmRegistry
 from app.scheduler.runner import TaskRunner
 from app.scheduler.service import SchedulerService
 from app.services.abuse import AbuseService, build_abuse_service
+from app.services.accounts import AccountService
 from app.services.admin import AdminService
 from app.services.dashboard import DashboardService
 from app.services.disposition import DispositionService
 from app.services.evidence import EvidenceCollector
 from app.services.findings import FindingRecorder
 from app.services.goto import GotoService
+from app.services.intel import IntelService
 from app.services.lists import ListRepository
+from app.services.plans import EntitlementService
 from app.services.report import ReportService
 from app.services.settings_store import SettingsStore
+from app.services.tenancy import TenantRegistry
 from app.utils.ssrf import SsrfGuard
+
+if TYPE_CHECKING:
+    from app.services.platform import PlatformService
 
 logger = get_logger(__name__)
 
@@ -83,6 +91,16 @@ class AppContext:
     scheduler: SchedulerService
     #: 本地管理后台服务（公网模式下也装配，但路由不挂载）。
     admin: AdminService
+    #: 对外开放情报 feed 与 API 客户端管理。
+    intel: IntelService
+    #: 账号、登录、会话与成员管理（二期 B 端）。
+    accounts: AccountService
+    #: 租户读模型（套餐、状态、会话上限）；A 端与配额层共用。
+    tenants: TenantRegistry
+    #: 套餐、订阅与配额裁决（B 端 VIP/SVIP）。
+    entitlements: EntitlementService
+    #: A 端平台管理（仅 ``internal`` 构建装配；business 构建为 ``None``）。
+    platform: PlatformService | None = None
     #: 报告生成链（大模型优先、规则模板兜底）。
     reporting: ReportingPipeline = field(default_factory=ReportingPipeline)
     #: 引擎自建的抓取器（仅当未注入评估器时才存在），关闭时需要释放其 HTTP 客户端。
@@ -199,6 +217,22 @@ def build_context(
         abuse=abuse,
     )
     settings_store = SettingsStore(settings=settings, database=database)
+    accounts = AccountService(settings=settings, database=database)
+    tenants = TenantRegistry(database=database)
+    entitlements = EntitlementService(database=database)
+    intel = IntelService(database=database, settings=settings)
+    # A 端只在 internal 构建装配；条件导入让 business 打包可以把平台模块
+    # 直接排除在产物之外（``--exclude-module app.services.platform``）。
+    platform_service = None
+    if settings.is_internal:
+        from app.services.platform import PlatformService
+
+        platform_service = PlatformService(
+            database=database,
+            accounts=accounts,
+            entitlements=entitlements,
+            tenants=tenants,
+        )
     tasks = TaskRunner(
         settings=settings,
         database=database,
@@ -240,6 +274,11 @@ def build_context(
         disposition=disposition,
         abuse=abuse,
         settings_store=settings_store,
+        intel=intel,
+        accounts=accounts,
+        tenants=tenants,
+        entitlements=entitlements,
+        platform=platform_service,
         tasks=tasks,
         scheduler=scheduler,
         admin=AdminService(
@@ -253,6 +292,7 @@ def build_context(
             scheduler=scheduler,
             abuse=abuse,
             disposition=disposition,
+            entitlements=entitlements,
         ),
         reporting=reporting,
         engine_fetcher=engine_fetcher,
@@ -260,5 +300,7 @@ def build_context(
 
     for warning in settings.security_warnings():
         logger.warning("配置安全告警: %s", warning)
+    for warning in settings.compatibility_warnings():
+        logger.warning("配置兼容性告警: %s", warning)
 
     return context

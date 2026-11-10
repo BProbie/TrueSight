@@ -10,21 +10,27 @@ import { ref } from 'vue';
 
 export type PageKey =
   | 'home'
+  | 'announcements'
   | 'services'
   | 'models'
   | 'lists'
   | 'settings'
   | 'logs'
+  | 'subscription'
+  | 'profile'
   | 'storage'
   | 'updates';
 
 export const PAGE_KEYS: PageKey[] = [
   'home',
+  'announcements',
   'services',
   'models',
   'lists',
   'settings',
   'logs',
+  'subscription',
+  'profile',
   'storage',
   'updates',
 ];

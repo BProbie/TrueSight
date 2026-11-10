@@ -13,12 +13,14 @@
 from __future__ import annotations
 
 import enum
+import os
 from functools import lru_cache
 from pathlib import Path
 
 from pydantic import BaseModel, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.core.build_info import bundled_edition
 from app.core.runtime import bundle_dir, executable_dir, is_frozen
 from app.utils.net import IPNetwork, parse_trusted_proxies
 
@@ -48,6 +50,59 @@ class RunMode(enum.StrEnum):
 
     LOCAL = "local"
     PUBLIC = "public"
+
+
+class Edition(enum.StrEnum):
+    """构建版本（决定「有没有 A 端」）。
+
+    * ``BUSINESS`` —— 交付给企业的 B 端产物：只有 ``/`` 与 ``/admin``，
+      ``/root`` 的路由、前端产物与平台管理能力**在构建时就不存在**；
+    * ``INTERNAL`` —— 自留的 B+A 端产物：额外提供 ``/root`` 平台控制台。
+
+    为什么用构建级隔离而不是运行时开关
+    ----------------------------------
+    运行时开关只要一行配置就能打开，一旦配置被篡改或误发，企业就能看到平台
+    入口；构建时剔除则是「代码根本不在产物里」，这是权限边界最可靠的形态。
+    """
+
+    BUSINESS = "business"
+    INTERNAL = "internal"
+
+
+def default_edition() -> Edition:
+    """默认版本：打包产物内部记录的版本优先，其次源码默认 internal。
+
+    环境变量 ``TRUESIGHT_EDITION`` 仍由 Pydantic 覆盖该默认值，供开发与
+    CI 显式指定；交付产物不依赖环境变量，避免目标机改写。
+    """
+    return Edition(bundled_edition() or Edition.INTERNAL.value)
+
+
+class PlatformSettings(BaseModel):
+    """A 端平台租户与首个管理员的引导配置。
+
+    首个平台管理员**不在接口里自助创建**：任何「谁先访问谁就是管理员」的
+    初始化端点，在暴露到网络后都是接管漏洞。这里只接受部署者通过环境变量
+    提供的一次性凭据，启动时幂等创建；未配置则 A 端无人可登录（明确降级）。
+    """
+
+    #: 平台租户标识（企业注册时该标识被列为保留字，无法占用）。
+    tenant_slug: str = "platform"
+    #: 平台租户展示名。
+    tenant_name: str = "平台运营"
+    #: 首个平台管理员用户名；留空表示不自动创建。
+    bootstrap_username: str = "root"
+    #: 首个平台管理员密码；留空表示不自动创建（不会使用任何默认密码）。
+    bootstrap_password: SecretStr | None = None
+    #: A 端会话 Cookie 名称（与 B 端完全分离）。
+    cookie_name: str = "ts_root_session"
+    #: 是否开放 A 端自助注册（默认开启；新账号固定为只读 ANALYST）。
+    allow_registration: bool = True
+    #: 平台账号注册令牌；留空表示不校验，配置后注册必须携带。
+    #:
+    #: 这是一个可选的加固项：A 端只在内部构建 + local 模式存在，默认注册
+    #: 只会产生只读账号；需要更严格时再配置令牌。
+    registration_token: SecretStr | None = None
 
 
 class FeaturesSettings(BaseModel):
@@ -138,16 +193,20 @@ class ScheduleSettings(BaseModel):
     **默认关闭**：后台扫描会产生对外网络请求与存储写入，必须由管理员在
     管理后台显式开启，避免「装完就在别人站点上跑扫描」。
 
+    间隔统一使用**秒**：分钟级无法表达「每 30 秒巡检一次」，而二期需要更细的
+    调度粒度。下限 10 秒是安全底线 —— 再短会让单轮任务来不及结束就进入下一轮，
+    对外请求也会变成事实上的压测。
+
     成本控制体现在三个上限上：候选生成量（``max_probe_per_scan``）、单次落库
     命中数（``max_findings_per_run``）与单次重扫记录数（``max_assessments_per_run``）。
     """
 
     enabled: bool = False
-    typosquat_scan_minutes: int = Field(default=720, ge=1, le=10_080)
-    new_domain_watch_minutes: int = Field(default=180, ge=1, le=10_080)
-    content_check_minutes: int = Field(default=1440, ge=1, le=10_080)
-    forensics_minutes: int = Field(default=60, ge=1, le=10_080)
-    abuse_report_minutes: int = Field(default=1440, ge=1, le=10_080)
+    typosquat_scan_seconds: int = Field(default=43_200, ge=10, le=604_800)
+    new_domain_watch_seconds: int = Field(default=10_800, ge=10, le=604_800)
+    content_check_seconds: int = Field(default=86_400, ge=10, le=604_800)
+    forensics_seconds: int = Field(default=3_600, ge=10, le=604_800)
+    abuse_report_seconds: int = Field(default=86_400, ge=10, le=604_800)
     #: 单个任务的执行上限；超时即中止并记为失败，避免某个任务卡死调度器。
     task_timeout_seconds: int = Field(default=900, ge=5, le=7200)
     max_probe_per_scan: int = Field(default=50, ge=1, le=1000)
@@ -169,6 +228,81 @@ class AiSettings(BaseModel):
     judgement_timeout_seconds: float = Field(default=12.0, gt=0, le=60)
     #: 发给模型的页面文本上限（字符）；越小越省 token。
     max_text_chars: int = Field(default=2000, ge=500, le=8000)
+
+
+class AuthSettings(BaseModel):
+    """B 端账号与登录策略（二期「注册登录」能力）。
+
+    为什么默认 ``require_login=False``
+    ----------------------------------
+    一期是单机旁路组件，管理后台只在本机 ``local`` 模式下挂载，天然受「谁能
+    碰到这台机器」保护。二期把 ``/`` 与 ``/admin`` 打包卖给企业后，必须在
+    多用户环境里强制认证，但那属于 ``business`` 构建（模块 9）的默认值。
+    这里保留开关而不是写死，既不让现有单机部署突然被锁在门外，又让托管
+    部署可以一行配置开启强制登录。
+
+    安全默认值
+    ----------
+    * ``allow_registration=False``：自助注册会创建新租户，默认关闭；
+    * 单账号只允许一个活跃会话（``max_sessions_per_user=1``），对应方案
+      「一个账号最多只允许一台设备同时在线」；A 端可按用户调整；
+    * 连续失败达到阈值即锁定一段时间，且错误信息不区分「用户不存在」与
+      「密码错误」，避免账号枚举。
+    """
+
+    #: 是否启用账号体系（关闭后 ``/api/v1/auth`` 全部返回「功能未启用」）。
+    enabled: bool = True
+    #: 是否强制管理接口登录。单机部署默认关闭；托管部署应设为 true。
+    require_login: bool = False
+    #: 是否允许自助注册（会创建新租户与 owner 账号）。
+    allow_registration: bool = True
+    #: 注册邀请码；留空表示不校验。设置后注册必须携带，用于挡住公开批量注册。
+    registration_invite_code: str = Field(default="", max_length=128)
+
+    #: 找回密码的验证码模式：
+    #: * ``stub``   —— 演示/开发用：只要请求格式合法，任意验证码都通过；
+    #: * ``strict`` —— 真实校验（需要接入邮件/短信发送渠道）。
+    verification_mode: str = "stub"
+    #: 验证码有效期（秒）与长度（位）。
+    verification_code_ttl_seconds: int = Field(default=600, ge=60, le=3600)
+    verification_code_length: int = Field(default=6, ge=4, le=8)
+    #: 是否允许通过 ``/api/v1/auth/setup`` 完成首次初始化。
+    #:
+    #: 内部构建默认允许；企业构建默认关闭 —— 「谁先访问谁就是管理员」的
+    #: 初始化端点在交付产品里是接管漏洞，应由部署者预先建库或临时开启。
+    allow_bootstrap: bool = False
+
+    #: 会话绝对有效期（秒），默认 12 小时。
+    session_ttl_seconds: int = Field(default=43_200, ge=300, le=2_592_000)
+    #: 空闲超时（秒），默认 2 小时；期间无请求即失效。
+    session_idle_seconds: int = Field(default=7_200, ge=300, le=2_592_000)
+    #: 单账号最大同时在线会话数（默认 1：一个账号一台设备）。
+    max_sessions_per_user: int = Field(default=1, ge=1, le=50)
+
+    #: 连续失败多少次后锁定账号。
+    max_failed_attempts: int = Field(default=5, ge=1, le=100)
+    #: 锁定时长（秒）。
+    lockout_seconds: int = Field(default=900, ge=30, le=86_400)
+    #: 登录接口按客户端指纹限流（每分钟）与突发额度。
+    login_rate_per_minute: int = Field(default=10, ge=1, le=1000)
+    login_burst: int = Field(default=5, ge=1, le=1000)
+
+    #: 密码最小长度；上限固定 128，避免超长输入拖慢哈希。
+    password_min_length: int = Field(default=10, ge=8, le=128)
+
+    #: 会话 Cookie 名称与 CSRF 请求头名称。
+    cookie_name: str = "ts_session"
+    csrf_header: str = "X-CSRF-Token"
+
+    @model_validator(mode="after")
+    def _validate_session_windows(self) -> AuthSettings:
+        if self.session_idle_seconds > self.session_ttl_seconds:
+            raise ValueError("session_idle_seconds 不能大于 session_ttl_seconds")
+        if not self.cookie_name.strip():
+            raise ValueError("cookie_name 不能为空")
+        if self.verification_mode not in {"stub", "strict"}:
+            raise ValueError("verification_mode 只能是 'stub' 或 'strict'")
+        return self
 
 
 class UiSettings(BaseModel):
@@ -271,6 +405,8 @@ class Settings(BaseSettings):
     )
 
     mode: RunMode = RunMode.LOCAL
+    #: 构建版本：企业交付包用 ``business``，自留 B+A 包用 ``internal``。
+    edition: Edition = Field(default_factory=default_edition)
     debug: bool = False
     host: str = "127.0.0.1"
     port: int = Field(default=8000, ge=1, le=65535)
@@ -292,6 +428,8 @@ class Settings(BaseSettings):
     schedule: ScheduleSettings = Field(default_factory=ScheduleSettings)
     ai: AiSettings = Field(default_factory=AiSettings)
     ui: UiSettings = Field(default_factory=UiSettings)
+    auth: AuthSettings = Field(default_factory=AuthSettings)
+    platform: PlatformSettings = Field(default_factory=PlatformSettings)
     ssrf: SsrfSettings = Field(default_factory=SsrfSettings)
     llm: LlmSettings = Field(default_factory=LlmSettings)
 
@@ -306,6 +444,25 @@ class Settings(BaseSettings):
     def is_public(self) -> bool:
         """是否为公网（只读脱敏）模式。"""
         return self.mode is RunMode.PUBLIC
+
+    @property
+    def is_internal(self) -> bool:
+        """是否为自留的 B+A 构建（只有它才挂载 ``/root``）。"""
+        return self.edition is Edition.INTERNAL
+
+    @property
+    def auth_enforced(self) -> bool:
+        """管理接口是否必须登录。
+
+        企业构建**强制**登录：即使配置文件把 ``auth.require_login`` 关掉，
+        也不能让交付出去的管理后台裸奔。单机内部构建保留既有语义。
+        """
+        return bool(self.auth.enabled and (self.auth.require_login or not self.is_internal))
+
+    @property
+    def bootstrap_allowed(self) -> bool:
+        """是否允许 Web 首次初始化（内部构建默认允许，企业构建默认禁止）。"""
+        return bool(self.auth.enabled and (self.auth.allow_bootstrap or self.is_internal))
 
     @property
     def resolved_data_dir(self) -> Path:
@@ -358,7 +515,32 @@ class Settings(BaseSettings):
             warnings.append("公网模式下开启了 debug，可能泄露内部堆栈信息。")
         if self.is_public and self.features.abuse_channel_enabled:
             warnings.append("公网模式不应启用自动举报通道。")
+        if self.auth.enabled and self.auth.verification_mode == "stub":
+            warnings.append(
+                "找回密码验证码处于演示模式（stub）：任意验证码均可通过。"
+                "上线前请切换为 strict 并接入邮件/短信发送渠道。"
+            )
         return warnings
+
+    def compatibility_warnings(self) -> list[str]:
+        """旧版配置的兼容性告警（升级后必须让用户看见，而不是静默忽略）。
+
+        二期把周期任务间隔从分钟改成秒，旧的环境变量名不再被 Pydantic 读取。
+        如果不提示，用户会以为「还是 720」，实际已经回到默认的 43200 秒 =
+        12 小时 —— 两者语义不同，静默回退是最坏的体验。
+        """
+        legacy = sorted(
+            key
+            for key in os.environ
+            if key.startswith("TRUESIGHT_SCHEDULE__") and key.endswith("_MINUTES")
+        )
+        if not legacy:
+            return []
+        return [
+            "检测到旧版分钟级周期任务环境变量："
+            + "、".join(legacy)
+            + "。这些变量已不再读取，请改为对应的 *_SECONDS（数值乘以 60）。"
+        ]
 
 
 @lru_cache(maxsize=1)

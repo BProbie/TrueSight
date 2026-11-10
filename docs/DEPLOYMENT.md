@@ -47,14 +47,17 @@ cd server
 
 ```powershell
 powershell -File scripts/build-exe.ps1
+# -Edition business|internal  交付给企业（不含 /root）/ 自留 B+A（默认 internal）
 # -Clean         清理后重建
 # -SkipFrontend  已构建过前端时跳过 npm run build
 # -OutputDir release  自定义输出目录
 ```
 
-产物是 `dist/TrueSight.exe`（约 27 MB），已内置 Python 运行时、全部依赖与两个前端页面。
-构建脚本会复用 `server/.venv`，首次构建自动安装 PyInstaller；**构建阶段**仍需要
-Python 3.12 + Node 20 与网络。
+产物是 `dist/TrueSight.exe`（约 27 MB），已内置 Python 运行时、全部依赖与前端页面。
+`business` 产物只包含 `/` 与 `/admin`，平台模块会被 PyInstaller 排除；`internal`
+额外包含 `/root` 平台控制台。版本写在产物内部的 `edition.txt`，目标机改写环境变量
+也无法打开平台入口。构建脚本会复用 `server/.venv`，首次构建自动安装 PyInstaller；
+**构建阶段**仍需要 Python 3.12 + Node 20 与网络。
 
 运行：
 
@@ -77,7 +80,8 @@ Python 3.12 + Node 20 与网络。
 **Linux 自包含 ELF**（在 Linux / WSL2 中构建）：
 
 ```bash
-bash scripts/build-elf.sh                  # 构建前端 + dist/linux/TrueSight
+bash scripts/build-elf.sh                  # 构建前端 + dist/linux/TrueSight（B+A，默认）
+bash scripts/build-elf.sh --edition business  # 仅 B 端（对外交付）
 bash scripts/build-elf.sh --skip-frontend  # 复用已构建前端
 # 默认使用 Linux 专用 server/.venv-linux，不会碰 Windows 的 server/.venv；
 # 也可显式指定其他构建环境：

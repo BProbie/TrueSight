@@ -7,11 +7,21 @@
  * * 密钥在本机加密后入库（Fernet），不上传任何第三方；
  * * 更新时留空表示不轮换密钥。
  */
-import { onActivated, ref } from 'vue';
+import { computed, onActivated, ref } from 'vue';
 
 import { ApiError, api, type AssemblyView, type ModelsPage } from '@truesight/shared';
 
 import LoadingBlock from '../components/LoadingBlock.vue';
+
+/** 合法分工与中文标签（与后端 ``LlmPurpose`` 一致）。 */
+const PURPOSES = ['VISION', 'SOURCE', 'TEXT', 'REPORT', 'GENERAL'] as const;
+const PURPOSE_LABELS: Record<string, string> = {
+  VISION: '图像识别',
+  SOURCE: '源码分析',
+  TEXT: '文本研判',
+  REPORT: '报告生成',
+  GENERAL: '兜底分工',
+};
 
 const page = ref<ModelsPage | null>(null);
 const error = ref('');
@@ -19,29 +29,61 @@ const notice = ref('');
 const loading = ref(false);
 const busy = ref(false);
 
-const form = ref({
+const form = ref<{
+  name: string;
+  base_url: string;
+  api_key: string;
+  priority: number;
+  models: Record<string, string>;
+}>({
   name: '',
   base_url: '',
   api_key: '',
   priority: 0,
-  models: '',
+  models: {},
 });
 
 // 供应商编辑：行内展开，名称不可改（它是后端路由与审计里的稳定标识）。
 const editingName = ref('');
-const editForm = ref({
+const editForm = ref<{
+  base_url: string;
+  api_key: string;
+  priority: number;
+  notes: string;
+  enabled: boolean;
+  models: Record<string, string>;
+}>({
   base_url: '',
   api_key: '',
   priority: 0,
   notes: '',
   enabled: true,
-  models: '',
+  models: {},
 });
 
-function serializeModels(models: Record<string, string>): string {
-  return Object.entries(models)
-    .map(([key, value]) => `${key}=${value}`)
-    .join('\n');
+/** 已出现过的模型名，作为输入框的下拉建议；仍允许手输新模型。 */
+const modelOptions = computed(() => {
+  const names = new Set<string>();
+  for (const provider of page.value?.providers ?? []) {
+    for (const name of Object.values(provider.purpose_models ?? {})) {
+      if (name) names.add(name);
+    }
+  }
+  for (const source of [form.value.models, editForm.value.models]) {
+    for (const name of Object.values(source)) {
+      if (name) names.add(name);
+    }
+  }
+  return [...names].sort((a, b) => a.localeCompare(b));
+});
+
+/** 只提交非空分工；空值代表「不配置该分工」。 */
+function cleanPurposeModels(models: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries(models)
+      .map(([key, value]) => [key, String(value ?? '').trim()] as const)
+      .filter(([, value]) => Boolean(value)),
+  );
 }
 
 function startEdit(provider: ModelsPage['providers'][number]) {
@@ -52,7 +94,7 @@ function startEdit(provider: ModelsPage['providers'][number]) {
     priority: provider.priority,
     notes: provider.notes,
     enabled: provider.enabled,
-    models: serializeModels(provider.purpose_models),
+    models: { ...provider.purpose_models },
   };
 }
 
@@ -71,7 +113,7 @@ async function saveProvider() {
       priority: Number(editForm.value.priority) || 0,
       notes: editForm.value.notes,
       enabled: editForm.value.enabled,
-      purpose_models: parseModels(editForm.value.models),
+      purpose_models: cleanPurposeModels(editForm.value.models),
     };
     // 留空表示不轮换密钥：显式不传字段，避免把遮蔽值当新密钥写回。
     if (editForm.value.api_key) payload.api_key = editForm.value.api_key;
@@ -116,11 +158,11 @@ async function createProvider() {
       name: form.value.name.trim(),
       base_url: form.value.base_url.trim(),
       api_key: form.value.api_key,
-      purpose_models: parseModels(form.value.models),
+      purpose_models: cleanPurposeModels(form.value.models),
       priority: Number(form.value.priority) || 0,
     });
     notice.value = '供应商已保存（密钥已本地加密）';
-    form.value = { name: '', base_url: '', api_key: '', priority: 0, models: '' };
+    form.value = { name: '', base_url: '', api_key: '', priority: 0, models: {} };
   } catch (caught) {
     error.value = caught instanceof ApiError ? caught.message : '保存失败';
   } finally {
@@ -405,10 +447,18 @@ onActivated(load);
                       <span>备注</span>
                       <input v-model="editForm.notes" type="text" />
                     </label>
-                    <label style="grid-column: 1 / -1">
-                      <span>分工 → 模型（每行一条）</span>
-                      <textarea v-model="editForm.models" rows="4" />
-                    </label>
+                    <div style="grid-column: 1 / -1">
+                      <span>分工 → 模型（同一个模型可填到多个分工）</span>
+                      <div v-for="purpose in PURPOSES" :key="purpose" class="purpose-row">
+                        <span class="badge muted">{{ PURPOSE_LABELS[purpose] }}</span>
+                        <input
+                          v-model="editForm.models[purpose]"
+                          list="model-name-options"
+                          type="text"
+                          :placeholder="`选择或输入 ${PURPOSE_LABELS[purpose]} 模型名`"
+                        />
+                      </div>
+                    </div>
                   </div>
                   <div class="detail-actions">
                     <button
@@ -455,13 +505,24 @@ onActivated(load);
           <span>优先级（越大越优先）</span>
           <input v-model.number="form.priority" type="number" min="-100" max="100" />
         </label>
-        <label style="grid-column: 1 / -1">
-          <span>分工 → 模型（每行一条，例如 REPORT=Qwen/Qwen2.5-7B-Instruct）</span>
-          <textarea v-model="form.models" rows="4" placeholder="REPORT=Qwen/Qwen2.5-7B-Instruct" />
-        </label>
+        <div style="grid-column: 1 / -1">
+          <span>分工 → 模型（同一个模型可填到多个分工）</span>
+          <div v-for="purpose in PURPOSES" :key="purpose" class="purpose-row">
+            <span class="badge muted">{{ PURPOSE_LABELS[purpose] }}</span>
+            <input
+              v-model="form.models[purpose]"
+              list="model-name-options"
+              type="text"
+              :placeholder="`选择或输入 ${PURPOSE_LABELS[purpose]} 模型名`"
+            />
+          </div>
+        </div>
+        <datalist id="model-name-options">
+          <option v-for="name in modelOptions" :key="name" :value="name" />
+        </datalist>
         <p class="notice" style="grid-column: 1 / -1">
-          各分工的作用见上方「分工说明」。只打算接一个模型时，写一行
-          GENERAL=模型名 即可覆盖全部分工；报告生成建议至少单独配置 REPORT。
+          各分工的作用见上方「分工说明」。只打算接一个模型时，填 GENERAL 即可覆盖全部分工；
+          报告生成建议至少单独配置 REPORT。留空表示该分工不配置。
         </p>
         <div class="form-actions">
           <button

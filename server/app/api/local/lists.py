@@ -13,19 +13,27 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, File, Form, Query, UploadFile
 
 from app.api.deps import AdminServiceDep, ClientKeyDep
 from app.core.errors import InputError
-from app.db.enums import ListType
+from app.db.enums import ListEntryKind, ListType
 from app.schemas.admin import (
     AssetCreateRequest,
     AssetUpdateRequest,
+    ListBatchCreateRequest,
+    ListBatchDeleteRequest,
     ListEntryCreateRequest,
     ListEntryUpdateRequest,
 )
+from app.services.list_import import MAX_FILE_BYTES
 
 router = APIRouter(tags=["admin"])
+
+
+def _default_kind(list_type: ListType) -> ListEntryKind:
+    """字典集默认按关键词处理，黑白名单默认按域名处理。"""
+    return ListEntryKind.KEYWORD if list_type is ListType.DICTIONARY else ListEntryKind.DOMAIN
 
 
 # -- 受保护资产 -------------------------------------------------------------
@@ -125,6 +133,59 @@ async def create_list_entry(
         value=payload.value,
         reason=payload.reason,
         expires_at=payload.expires_at,
+        client_key=client_key,
+    )
+
+
+@router.post("/api/v1/admin/lists/batch", summary="批量新增名单 / 字典条目")
+async def create_list_entries_batch(
+    payload: ListBatchCreateRequest, admin: AdminServiceDep, client_key: ClientKeyDep
+) -> dict[str, object]:
+    """一次事务写入多条；重复项跳过，非法项计数返回。"""
+    return admin.add_list_entries_batch(
+        list_type=payload.list_type,
+        kind=payload.kind or _default_kind(payload.list_type),
+        values=payload.values,
+        reason=payload.reason,
+        expires_at=payload.expires_at,
+        client_key=client_key,
+    )
+
+
+@router.post("/api/v1/admin/lists/batch-delete", summary="批量删除名单 / 字典条目")
+async def delete_list_entries_batch(
+    payload: ListBatchDeleteRequest,
+    admin: AdminServiceDep,
+    client_key: ClientKeyDep,
+    confirm: Annotated[bool, Query(description="必须显式传 true 才执行")] = False,
+) -> dict[str, object]:
+    """破坏性操作：只删除名单条目，不影响受保护资产。"""
+    if not confirm:
+        raise InputError("批量删除必须显式确认（confirm=true）")
+    return admin.delete_list_entries_batch(ids=payload.ids, client_key=client_key)
+
+
+@router.post("/api/v1/admin/lists/import", summary="上传字典 / 名单文件")
+async def import_list_entries(
+    admin: AdminServiceDep,
+    client_key: ClientKeyDep,
+    file: Annotated[UploadFile, File(description=".txt / .csv / .json，最大 1MB")],
+    list_type: Annotated[ListType, Form()] = ListType.DICTIONARY,
+    kind: Annotated[ListEntryKind | None, Form()] = None,
+    reason: Annotated[str, Form(max_length=255)] = "",
+    dry_run: Annotated[bool, Form()] = False,
+) -> dict[str, object]:
+    """上传并导入；``dry_run=true`` 只预览数量与样例，不落库。"""
+    content = await file.read(MAX_FILE_BYTES + 1)
+    if len(content) > MAX_FILE_BYTES:
+        raise InputError("文件过大（上限 1MB）", detail={"bytes": len(content)})
+    return admin.import_list_entries(
+        filename=file.filename or "upload.txt",
+        content=content,
+        list_type=list_type,
+        kind=kind or _default_kind(list_type),
+        reason=reason,
+        dry_run=dry_run,
         client_key=client_key,
     )
 

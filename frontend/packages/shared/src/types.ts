@@ -132,7 +132,7 @@ export interface CapabilityState {
 export interface ScheduleJob {
   id: string;
   kind: string;
-  interval_minutes: number | null;
+  interval_seconds: number | null;
   next_run_at: string | null;
   scheduled: boolean;
 }
@@ -282,6 +282,13 @@ export interface FindingView {
   last_seen_at: string;
   reviewed_at: string | null;
   reviewed_by: string;
+  /** 确定处理状态：none / processing / processed / failed。 */
+  processing_state: string;
+  processed_at: string | null;
+  processed_by: string;
+  /** 处置链是否存在降级（有环节被跳过）。 */
+  processing_degraded: boolean;
+  processing_trace?: Record<string, unknown>;
   report_markdown?: string;
   score_factors?: Record<string, unknown>;
   evidences?: EvidenceView[];

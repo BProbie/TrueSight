@@ -16,6 +16,7 @@
   },
   "frontend": {
     "web_port": 5173,
-    "admin_port": 5174
+    "admin_port": 5174,
+    "root_port": 5175
   }
 }

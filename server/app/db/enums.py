@@ -131,3 +131,53 @@ class LlmPurpose(enum.StrEnum):
     TEXT = "text"  # 文本语义匹配
     REPORT = "report"  # 研判报告生成
     GENERAL = "general"
+
+
+class TenantStatus(enum.StrEnum):
+    """租户状态。
+
+    ``PENDING`` 用于「已注册但尚未开通」；``SUSPENDED`` 表示被服务方停用，
+    此时所有成员都无法登录 —— 这是欠费/违规处置的最小可用手段。
+    """
+
+    ACTIVE = "active"
+    PENDING = "pending"
+    SUSPENDED = "suspended"
+
+
+class UserRole(enum.StrEnum):
+    """租户内角色（权限从高到低）。
+
+    * ``OWNER`` —— 组织所有者，可管理所有成员与订阅；
+    * ``ADMIN`` —— 管理员，可管理普通成员与日常配置；
+    * ``ANALYST`` —— 分析员，可查看与处置命中；
+    * ``VIEWER`` —— 只读。
+    """
+
+    OWNER = "owner"
+    ADMIN = "admin"
+    ANALYST = "analyst"
+    VIEWER = "viewer"
+
+
+class UserStatus(enum.StrEnum):
+    """账号状态。停用采用软删除，保留审计归属。"""
+
+    ACTIVE = "active"
+    DISABLED = "disabled"
+
+
+class AnnouncementKind(enum.StrEnum):
+    """公告类型。"""
+
+    NOTICE = "notice"  # 普通通知
+    MAINTENANCE = "maintenance"  # 维护窗口
+    BENEFIT = "benefit"  # 权益/套餐变更
+    SECURITY = "security"  # 安全提醒
+
+
+class AnnouncementAudience(enum.StrEnum):
+    """公告受众。"""
+
+    ALL = "all"  # 所有租户
+    TENANT = "tenant"  # 指定租户

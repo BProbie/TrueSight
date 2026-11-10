@@ -56,11 +56,11 @@ def test_whitelist_covers_the_documented_switches() -> None:
         "crawler.respect_robots",
         "crawler.timeout_seconds",
         "schedule.enabled",
-        "schedule.typosquat_scan_minutes",
-        "schedule.new_domain_watch_minutes",
-        "schedule.content_check_minutes",
-        "schedule.forensics_minutes",
-        "schedule.abuse_report_minutes",
+        "schedule.typosquat_scan_seconds",
+        "schedule.new_domain_watch_seconds",
+        "schedule.content_check_seconds",
+        "schedule.forensics_seconds",
+        "schedule.abuse_report_seconds",
         "schedule.task_timeout_seconds",
         "schedule.max_probe_per_scan",
         "schedule.max_findings_per_run",
@@ -241,7 +241,7 @@ def test_restart_required_is_marked_only_for_construction_time_settings(
     assert views["abuse.rate_per_minute"].restart_required is True
     assert views["abuse.burst"].restart_required is True
     # 调度间隔是热重建的，不该被标成需重启
-    assert views["schedule.forensics_minutes"].restart_required is False
+    assert views["schedule.forensics_seconds"].restart_required is False
     assert views["goto.decision_timeout_ms"].restart_required is False
 
 
@@ -338,7 +338,7 @@ def test_reset_restores_the_deployment_baseline(database: Database) -> None:
     store.apply(
         {
             "protection_level": 2,
-            "schedule.forensics_minutes": 15,
+            "schedule.forensics_seconds": 900,
             "features.goto_enabled": False,
         }
     )
@@ -349,13 +349,69 @@ def test_reset_restores_the_deployment_baseline(database: Database) -> None:
     views, reset_count = store.reset()
 
     assert settings.protection_level == 4  # 回到部署基线，而不是代码默认的 2
-    assert settings.schedule.forensics_minutes == 60
+    assert settings.schedule.forensics_seconds == 3600
     assert settings.features.goto_enabled is True
     assert all(view.source == "default" for view in views)
     assert reset_count == len(views)
     # 白名单键的覆盖被删除；未知键原样保留，避免误删无法识别的数据
     assert {row.key for row in _setting_rows(database)} == {"not.whitelisted"}
     assert store.overrides() == {}
+
+
+def test_load_migrates_legacy_minute_overrides(database: Database) -> None:
+    """旧版按分钟保存的覆盖值要迁移成秒，而不是被静默丢弃。"""
+    settings = make_settings()
+    with database.session_scope() as session:
+        session.add_all(
+            [
+                SettingRecord(key="schedule.forensics_minutes", value=15, scope="schedule"),
+                SettingRecord(key="schedule.typosquat_scan_minutes", value=720, scope="schedule"),
+            ]
+        )
+
+    applied = SettingsStore(settings=settings, database=database).load()
+
+    assert "schedule.forensics_seconds" in applied
+    assert "schedule.typosquat_scan_seconds" in applied
+    assert settings.schedule.forensics_seconds == 900
+    assert settings.schedule.typosquat_scan_seconds == 43200
+    rows = {row.key: row.value for row in _setting_rows(database)}
+    assert "schedule.forensics_minutes" not in rows
+    assert "schedule.typosquat_scan_minutes" not in rows
+    assert rows["schedule.forensics_seconds"] == 900
+    assert rows["schedule.typosquat_scan_seconds"] == 43200
+
+
+def test_load_prefers_new_seconds_when_both_keys_exist(database: Database) -> None:
+    """新旧键同时存在时以新键为准，旧键只做清理。"""
+    settings = make_settings()
+    with database.session_scope() as session:
+        session.add_all(
+            [
+                SettingRecord(key="schedule.forensics_minutes", value=15, scope="schedule"),
+                SettingRecord(key="schedule.forensics_seconds", value=120, scope="schedule"),
+            ]
+        )
+
+    SettingsStore(settings=settings, database=database).load()
+
+    assert settings.schedule.forensics_seconds == 120
+    rows = {row.key: row.value for row in _setting_rows(database)}
+    assert "schedule.forensics_minutes" not in rows
+    assert rows["schedule.forensics_seconds"] == 120
+
+
+def test_load_ignores_illegal_legacy_minute_values(database: Database) -> None:
+    """非法旧值只清理并告警，不能让服务起不来。"""
+    settings = make_settings()
+    with database.session_scope() as session:
+        session.add(SettingRecord(key="schedule.forensics_minutes", value="abc", scope="schedule"))
+
+    SettingsStore(settings=settings, database=database).load()
+
+    assert settings.schedule.forensics_seconds == 3600
+    rows = {row.key: row.value for row in _setting_rows(database)}
+    assert "schedule.forensics_minutes" not in rows
 
 
 def test_view_rejects_unknown_key(store: SettingsStore) -> None:

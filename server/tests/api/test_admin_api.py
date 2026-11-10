@@ -109,6 +109,7 @@ def _seed_submission(
     domain: str = "reported.example",
     finding_id: int | None = None,
     status: SubmissionStatus = SubmissionStatus.PENDING_REVIEW,
+    note: str = "",
 ) -> int:
     """直接落一条举报投稿：测试只需要状态机，不需要再跑一次初筛。"""
     with _context(client).database.session_scope() as session:
@@ -117,6 +118,7 @@ def _seed_submission(
             target_url=f"https://{domain}/login",
             status=status,
             finding_id=finding_id,
+            note=note,
         )
         session.add(row)
         session.flush()
@@ -447,6 +449,68 @@ def test_list_entry_crud(admin_client: TestClient) -> None:
     assert admin_client.delete(f"/api/v1/admin/lists/{entry['id']}").json()["deleted"] is True
     assert admin_client.delete(f"/api/v1/admin/lists/{entry['id']}").status_code == 404
     assert "list.create" in _audit_actions(admin_client)
+
+
+def test_batch_and_import_lists(admin_client: TestClient) -> None:
+    batch = admin_client.post(
+        "/api/v1/admin/lists/batch",
+        json={"list_type": "dictionary", "values": ["Brand", "brand", "Other"]},
+    )
+    assert batch.status_code == 200
+    assert batch.json()["added"] == 2
+    assert batch.json()["skipped"] == 0
+
+    listed = admin_client.get("/api/v1/admin/lists", params={"list_type": "dictionary"}).json()
+    assert {item["value"] for item in listed["items"]} == {"brand", "other"}
+
+    preview = admin_client.post(
+        "/api/v1/admin/lists/import",
+        files={"file": ("dict.txt", b"Third\nfourth\n", "text/plain")},
+        data={"list_type": "dictionary", "dry_run": "true"},
+    )
+    assert preview.status_code == 200
+    assert preview.json()["dry_run"] is True
+    assert preview.json()["added"] == 2
+    assert (
+        admin_client.get("/api/v1/admin/lists", params={"list_type": "dictionary"}).json()["total"]
+        == 2
+    )
+
+    applied = admin_client.post(
+        "/api/v1/admin/lists/import",
+        files={"file": ("dict.csv", b"value\nfifth\n", "text/csv")},
+        data={"list_type": "dictionary"},
+    )
+    assert applied.status_code == 200
+    assert applied.json()["added"] == 1
+
+    ids = [
+        item["id"]
+        for item in admin_client.get(
+            "/api/v1/admin/lists", params={"list_type": "dictionary"}
+        ).json()["items"]
+    ]
+    missing_confirm = admin_client.post("/api/v1/admin/lists/batch-delete", json={"ids": ids})
+    assert missing_confirm.status_code == 400
+    deleted = admin_client.post(
+        "/api/v1/admin/lists/batch-delete",
+        json={"ids": ids},
+        params={"confirm": "true"},
+    )
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] == len(ids)
+    assert "list.import" in _audit_actions(admin_client)
+
+
+def test_import_rejects_unsupported_file(admin_client: TestClient) -> None:
+    response = admin_client.post(
+        "/api/v1/admin/lists/import",
+        files={"file": ("dict.exe", b"brand", "application/octet-stream")},
+        data={"list_type": "dictionary"},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_input"
 
 
 # ---------------------------------------------------------------------------
@@ -883,6 +947,44 @@ def test_submission_review_accepts_and_rejects(admin_client: TestClient) -> None
     assert actions.count("submission.review") == 2
 
 
+def test_submission_note_and_accept_without_finding_creates_confirmed(
+    admin_client: TestClient,
+) -> None:
+    """投稿补充说明可见；无关联命中时采纳也要落一条确认仿冒，并从待处理列表移出。"""
+    submission_id = _seed_submission(
+        admin_client,
+        domain="no-link.example",
+        note="冒充银行登录页，要求输入卡号与密码",
+    )
+
+    listing = admin_client.get("/api/v1/admin/logs/submissions", params={"open_only": "true"})
+    assert listing.status_code == 200
+    item = listing.json()["items"][0]
+    assert item["note"] == "冒充银行登录页，要求输入卡号与密码"
+
+    accepted = admin_client.post(
+        f"/api/v1/admin/submissions/{submission_id}/review", json={"decision": "accepted"}
+    )
+    assert accepted.status_code == 200
+    payload = accepted.json()
+    assert payload["status"] == SubmissionStatus.ACCEPTED.value
+    assert payload["finding"] is not None
+    assert payload["finding"]["status"] == FindingStatus.CONFIRMED.value
+    assert payload["finding"]["domain"] == "no-link.example"
+    assert payload["finding"]["source"] == FindingSource.REPORT.value
+
+    confirmed = admin_client.get("/api/v1/admin/findings", params={"status": "confirmed"})
+    assert confirmed.status_code == 200
+    assert any(row["domain"] == "no-link.example" for row in confirmed.json()["items"])
+
+    # 默认只看待处理：已采纳的投稿不再出现在列表里，但显式查全部仍能看到留痕。
+    open_only = admin_client.get("/api/v1/admin/logs/submissions", params={"open_only": "true"})
+    assert open_only.json()["total"] == 0
+    all_items = admin_client.get("/api/v1/admin/logs/submissions")
+    assert all_items.json()["total"] == 1
+    assert all_items.json()["items"][0]["status"] == SubmissionStatus.ACCEPTED.value
+
+
 def test_findings_export_honours_filters_and_sorting(admin_client: TestClient) -> None:
     _seed_finding(admin_client, domain="reachable.example", content_accessible=True, score=30)
     _seed_finding(admin_client, domain="blocked.example", content_accessible=False, score=90)
@@ -1039,6 +1141,49 @@ def test_dispose_without_the_abuse_switch_degrades(admin_client: TestClient) -> 
     assert any("举报" in note for note in payload["notes"])
 
 
+def test_process_confirmed_finding_runs_disposition_and_marks_processed(
+    admin_client: TestClient,
+) -> None:
+    """确认仿冒后才能「确定处理」；必须显式确认，重复调用幂等。"""
+    finding_id = _seed_finding(admin_client)
+    admin_client.post(f"/api/v1/admin/findings/{finding_id}/review", json={"decision": "confirmed"})
+
+    missing_confirm = admin_client.post(f"/api/v1/admin/findings/{finding_id}/process")
+    assert missing_confirm.status_code == 400
+
+    response = admin_client.post(
+        f"/api/v1/admin/findings/{finding_id}/process", params={"confirm": "true"}
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["processing_state"] == "processed"
+    assert payload["processed_at"] is not None
+    assert payload["already_processed"] is False
+    assert payload["processing"]["report"] is not None
+
+    again = admin_client.post(
+        f"/api/v1/admin/findings/{finding_id}/process", params={"confirm": "true"}
+    )
+    assert again.status_code == 200
+    assert again.json()["already_processed"] is True
+
+    detail = admin_client.get(f"/api/v1/admin/findings/{finding_id}").json()
+    assert detail["processing_state"] == "processed"
+    assert detail["processing_trace"]["finding_id"] == finding_id
+    assert "finding.process" in _audit_actions(admin_client)
+
+
+def test_process_rejects_a_pending_finding(admin_client: TestClient) -> None:
+    finding_id = _seed_finding(admin_client)
+
+    response = admin_client.post(
+        f"/api/v1/admin/findings/{finding_id}/process", params={"confirm": "true"}
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_input"
+
+
 def test_abuse_confirm_on_unknown_record(admin_client: TestClient) -> None:
     response = admin_client.post("/api/v1/admin/abuse/999/confirm")
 
@@ -1159,7 +1304,7 @@ def test_public_mode_hides_log_export(public_client: TestClient) -> None:
 def test_updates_reports_self_checks(admin_client: TestClient) -> None:
     payload = admin_client.get("/api/v1/admin/updates").json()
 
-    assert payload["version"] == "1.0.0"
+    assert payload["version"] == "1.1.0"
     assert payload["stage"] == "stable"
     assert payload["mode"] == "local"
     assert payload["checks"]

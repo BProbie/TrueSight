@@ -1,17 +1,18 @@
 <script setup lang="ts">
 /**
- * 管理后台「名单」页：受保护资产 + 黑白名单 / 词典集。
+ * 管理后台「名单」页：受保护资产 + 黑白名单 + 字典集。
  *
  * 与后端语义一致的三条约束在此明示：
  * * 资产、名单条目都支持**编辑与删除**；删除资产必须二次确认（破坏性动作）；
  * * 资产也可以只「停用」，保留在册以便随时恢复；
  * * 任何改动立即生效（后端会主动失效名单快照缓存），无需重启。
  */
-import { onActivated, ref } from 'vue';
+import { computed, onActivated, ref } from 'vue';
 
 import {
   ApiError,
   api,
+  apiUrl,
   formatTime,
   type AssetView,
   type ListEntryView,
@@ -29,7 +30,11 @@ const busy = ref(false);
 
 const assetForm = ref({ value: '', label: '', keywords: '' });
 const entryForm = ref({ list_type: 'blacklist', value: '', reason: '' });
-const filter = ref('');
+const listFilter = ref<'all' | 'whitelist' | 'blacklist'>('all');
+const dictionaryForm = ref({ values: '', reason: '' });
+const selectedDictionaryIds = ref<number[]>([]);
+const dictionaryFile = ref<File | null>(null);
+const importNotice = ref('');
 
 /** 正在编辑的对象；为 null 时表示没有打开编辑区。 */
 const editingAsset = ref<{
@@ -49,8 +54,22 @@ const editingEntry = ref<{
 const listTypeLabels: Record<string, string> = {
   whitelist: '白名单',
   blacklist: '黑名单',
-  dictionary: '词典集',
+  dictionary: '字典集',
 };
+
+/** 黑白名单条目（含受保护资产合成行）。 */
+const listEntries = computed(() =>
+  entries.value.filter(
+    (entry) =>
+      entry.list_type !== 'dictionary' &&
+      (listFilter.value === 'all' || entry.list_type === listFilter.value),
+  ),
+);
+
+/** 字典集条目：独立卡片维护，支持批量增删与文件导入。 */
+const dictionaryEntries = computed(() =>
+  entries.value.filter((entry) => entry.list_type === 'dictionary'),
+);
 
 function keywords(raw: string): string[] {
   return raw
@@ -65,7 +84,7 @@ async function load() {
   try {
     const [assetPage, entryPage] = await Promise.all([
       api.get<Page<AssetView>>('/admin/assets'),
-      api.get<Page<ListEntryView>>('/admin/lists', { list_type: filter.value || undefined }),
+      api.get<Page<ListEntryView>>('/admin/lists'),
     ]);
     assets.value = assetPage.items;
     entries.value = entryPage.items;
@@ -245,6 +264,115 @@ async function removeEntry(entry: ListEntryView) {
   }
 }
 
+function toggleDictionary(id: number) {
+  selectedDictionaryIds.value = selectedDictionaryIds.value.includes(id)
+    ? selectedDictionaryIds.value.filter((item) => item !== id)
+    : [...selectedDictionaryIds.value, id];
+}
+
+function toggleAllDictionary() {
+  const ids = dictionaryEntries.value.filter((item) => item.editable !== false).map((item) => item.id);
+  selectedDictionaryIds.value =
+    selectedDictionaryIds.value.length === ids.length ? [] : ids;
+}
+
+async function addDictionaryBatch() {
+  const values = dictionaryForm.value.values
+    .split(/\r?\n/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+  if (values.length === 0) {
+    error.value = '请先输入至少一条字典内容';
+    return;
+  }
+  busy.value = true;
+  notice.value = '';
+  try {
+    const result = await api.post<{ added: number; skipped: number; invalid: number }>(
+      '/admin/lists/batch',
+      { list_type: 'dictionary', values, reason: dictionaryForm.value.reason.trim() },
+    );
+    notice.value = `字典集已新增 ${result.added} 条，跳过重复 ${result.skipped} 条，非法 ${result.invalid} 条`;
+    dictionaryForm.value = { values: '', reason: '' };
+  } catch (caught) {
+    error.value = caught instanceof ApiError ? caught.message : '批量新增失败';
+  } finally {
+    busy.value = false;
+    await load();
+  }
+}
+
+async function removeDictionaryBatch() {
+  const ids = selectedDictionaryIds.value;
+  if (ids.length === 0) {
+    error.value = '请先勾选要删除的字典条目';
+    return;
+  }
+  if (!globalThis.confirm(`确认删除选中的 ${ids.length} 条字典条目？`)) return;
+  busy.value = true;
+  try {
+    const result = await api.post<{ deleted: number; missing: number }>(
+      `/admin/lists/batch-delete?confirm=true`,
+      { ids },
+    );
+    notice.value = `已删除 ${result.deleted} 条字典条目`;
+    selectedDictionaryIds.value = [];
+  } catch (caught) {
+    error.value = caught instanceof ApiError ? caught.message : '批量删除失败';
+  } finally {
+    busy.value = false;
+    await load();
+  }
+}
+
+function pickDictionaryFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  dictionaryFile.value = input.files?.[0] ?? null;
+  importNotice.value = '';
+}
+
+async function uploadDictionary(dryRun: boolean) {
+  const file = dictionaryFile.value;
+  if (!file) {
+    error.value = '请先选择要上传的 .txt / .csv / .json 文件';
+    return;
+  }
+  busy.value = true;
+  importNotice.value = '';
+  error.value = '';
+  try {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('list_type', 'dictionary');
+    form.append('dry_run', String(dryRun));
+    form.append('reason', dictionaryForm.value.reason.trim());
+    const response = await fetch(apiUrl('/admin/lists/import'), {
+      method: 'POST',
+      body: form,
+      credentials: 'omit',
+    });
+    const payload = (await response.json()) as {
+      error?: { message?: string };
+      dry_run?: boolean;
+      total?: number;
+      added?: number;
+      skipped?: number;
+    };
+    if (!response.ok) throw new Error(payload.error?.message || `上传失败（HTTP ${response.status}）`);
+    importNotice.value = payload.dry_run
+      ? `预览：共 ${payload.total} 条，可新增 ${payload.added} 条，已存在 ${payload.skipped} 条（未写入）`
+      : `已导入：新增 ${payload.added} 条，跳过 ${payload.skipped} 条`;
+    if (!payload.dry_run) {
+      dictionaryFile.value = null;
+      await load();
+    }
+  } catch (caught) {
+    error.value = caught instanceof Error ? caught.message : '上传失败';
+  } finally {
+    busy.value = false;
+  }
+}
+
 // KeepAlive 每次回到本页刷新名单；表单草稿与行内编辑状态保持不变。
 onActivated(load);
 </script>
@@ -412,15 +540,14 @@ onActivated(load);
   </section>
 
   <section class="panel">
-    <h3>黑白名单 / 词典集</h3>
+    <h3>黑白名单</h3>
     <div class="toolbar" style="margin-bottom: 12px">
       <label style="margin: 0; min-width: 180px">
         <span>按类别过滤</span>
-        <select v-model="filter" @change="load">
-          <option value="">全部</option>
+        <select v-model="listFilter">
+          <option value="all">全部</option>
           <option value="whitelist">白名单</option>
           <option value="blacklist">黑名单</option>
-          <option value="dictionary">词典集</option>
         </select>
       </label>
     </div>
@@ -437,7 +564,7 @@ onActivated(load);
         </tr>
       </thead>
       <tbody>
-        <tr v-for="entry in entries" :key="entry.id">
+        <tr v-for="entry in listEntries" :key="entry.id">
           <td>{{ listTypeLabels[entry.list_type] ?? entry.list_type }}</td>
           <td>
             <span class="badge" :class="entry.source === 'protected_asset' ? 'ok' : 'muted'">
@@ -474,7 +601,7 @@ onActivated(load);
             <span v-else class="muted">在「受保护资产」中维护</span>
           </td>
         </tr>
-        <tr v-if="entries.length === 0">
+        <tr v-if="listEntries.length === 0">
           <td colspan="7">
             <LoadingBlock v-if="loading" compact text="正在加载名单条目…" />
             <span v-else class="muted">当前类别下没有条目。</span>
@@ -502,19 +629,19 @@ onActivated(load);
           </select>
         </label>
         <div class="form-actions">
-            <button class="ghost" type="button" :disabled="busy" @click="editingEntry = null">
-              取消
-            </button>
-            <button
-              class="primary"
-              :class="{ loading: busy }"
-              type="button"
-              :disabled="busy"
-              @click="saveEntry"
-            >
-              保存
-            </button>
-          </div>
+          <button class="ghost" type="button" :disabled="busy" @click="editingEntry = null">
+            取消
+          </button>
+          <button
+            class="primary"
+            :class="{ loading: busy }"
+            type="button"
+            :disabled="busy"
+            @click="saveEntry"
+          >
+            保存
+          </button>
+        </div>
       </div>
     </div>
 
@@ -527,7 +654,6 @@ onActivated(load);
             <select v-model="entryForm.list_type">
               <option value="whitelist">白名单</option>
               <option value="blacklist">黑名单</option>
-              <option value="dictionary">词典集</option>
             </select>
           </label>
           <label>
@@ -552,5 +678,120 @@ onActivated(load);
         </div>
       </div>
     </details>
+  </section>
+
+  <section class="panel">
+    <h3>字典集</h3>
+    <p class="subtle">
+      字典集用于形近生成与语义匹配，与黑白名单分开维护；支持逐行批量添加、勾选批量删除，
+      以及上传 .txt / .csv / .json 文件（先预览、再导入）。
+    </p>
+    <p v-if="importNotice" class="ok">{{ importNotice }}</p>
+
+    <div class="form-grid" style="margin-bottom: 12px">
+      <label style="grid-column: 1 / -1">
+        <span>批量内容（每行一条）</span>
+        <textarea
+          v-model="dictionaryForm.values"
+          rows="5"
+          placeholder="示例银行&#10;示例银行登录&#10;投资理财"
+        />
+      </label>
+      <label>
+        <span>理由（可选）</span>
+        <input v-model="dictionaryForm.reason" type="text" placeholder="业务补充" />
+      </label>
+      <div class="form-actions">
+        <button
+          class="primary"
+          :class="{ loading: busy }"
+          type="button"
+          :disabled="busy"
+          @click="addDictionaryBatch"
+        >
+          批量添加
+        </button>
+      </div>
+    </div>
+
+    <div class="toolbar" style="margin-bottom: 12px">
+      <input type="file" accept=".txt,.csv,.json" @change="pickDictionaryFile" />
+      <span class="muted">{{ dictionaryFile?.name || '未选择文件' }}</span>
+      <button class="ghost small" type="button" :disabled="busy" @click="uploadDictionary(true)">
+        预览
+      </button>
+      <button
+        class="primary small"
+        :class="{ loading: busy }"
+        type="button"
+        :disabled="busy"
+        @click="uploadDictionary(false)"
+      >
+        导入
+      </button>
+      <button
+        class="ghost small danger"
+        type="button"
+        :disabled="busy || selectedDictionaryIds.length === 0"
+        @click="removeDictionaryBatch"
+      >
+        删除选中（{{ selectedDictionaryIds.length }}）
+      </button>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th style="width: 44px">
+            <input
+              type="checkbox"
+              :checked="
+                dictionaryEntries.length > 0 &&
+                selectedDictionaryIds.length === dictionaryEntries.length
+              "
+              @change="toggleAllDictionary"
+            />
+          </th>
+          <th>值</th>
+          <th>理由</th>
+          <th>状态</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="entry in dictionaryEntries" :key="entry.id">
+          <td>
+            <input
+              type="checkbox"
+              :checked="selectedDictionaryIds.includes(entry.id)"
+              @change="toggleDictionary(entry.id)"
+            />
+          </td>
+          <td>{{ entry.value }}</td>
+          <td class="muted">{{ entry.reason || '—' }}</td>
+          <td>
+            <span class="badge" :class="entry.enabled ? 'ok' : 'muted'">
+              {{ entry.enabled ? '生效中' : '已停用' }}
+            </span>
+          </td>
+          <td>
+            <button
+              class="ghost small danger"
+              type="button"
+              :disabled="busy"
+              @click="removeEntry(entry)"
+            >
+              删除
+            </button>
+          </td>
+        </tr>
+        <tr v-if="dictionaryEntries.length === 0">
+          <td colspan="5">
+            <LoadingBlock v-if="loading" compact text="正在加载字典集…" />
+            <span v-else class="muted">字典集为空，可在上方批量添加或上传文件。</span>
+          </td>
+        </tr>
+      </tbody>
+    </table>
   </section>
 </template>

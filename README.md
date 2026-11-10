@@ -7,13 +7,14 @@
 外链拦截（`/api/v1/goto`）是延迟最低的入口，但不是唯一入口：后台周期扫描与人工举报
 共用同一套检测引擎，三类来源最终汇入统一的命中记录、证据链与处置流程。
 
-![version](https://img.shields.io/badge/version-1.0.0-blue)
-![tests](https://img.shields.io/badge/tests-1131%20passed-brightgreen)
+![version](https://img.shields.io/badge/version-1.1.0-blue)
+![tests](https://img.shields.io/badge/tests-1321%20passed-brightgreen)
 ![lint](https://img.shields.io/badge/ruff-clean-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
-> **版本说明**：当前为 **1.0.0 正式版**——接口与数据结构遵循语义化版本，
+> **版本说明**：当前为 **1.1.0**——在 1.0.0 正式版之上加入 B 端账号/订阅、A 端平台
+> 控制台、注册与邮箱/手机验证码找回、个人资料与主题自适应界面；接口与数据结构遵循语义化版本，
 > 后续兼容性变更按 `1.x` 递增。
 
 ---
@@ -59,8 +60,17 @@ powershell -File scripts/run.ps1 -BuildFrontend   # ② 构建前端并启动
 | 地址 | 内容 |
 | --- | --- |
 | <http://127.0.0.1:8000/> | 公网侧页面：仿冒态势 / 提交举报 / 拦截提示 |
-| <http://127.0.0.1:8000/admin/> | 本地管理后台：首页 · 名单 · 模型 · 服务 · 日志 · 设置 · 存储 · 检查 |
+| <http://127.0.0.1:8000/admin/> | 本地管理后台：总览 · 公告 · 名单 · 模型 · 服务 · 日志 · 设置 · 订阅 · 存储 · 检查；头像进入「我的」 |
+| <http://127.0.0.1:8000/root/> | A 端平台控制台（仅 `internal` 构建；business 交付包不存在） |
 | <http://127.0.0.1:8000/healthz> | 健康检查 |
+
+首次打开 `/admin` 会要求初始化管理员账号（内部构建）；之后可用**用户名、邮箱或手机号**
+配合密码登录（同名账号可展开填写组织标识）。注册要求填写邮箱与手机号并分别验证，
+组织名称/标识收在展开箭头后；找回密码同样走邮箱/手机验证码（当前为演示模式，验证码任意
+填写即可通过，接入邮件/短信后切换 `strict` 才会真实校验）。点击左上角头像进入「我的」，
+点击资料卡头像即可更换头像，可修改昵称、组织名称、邮箱、手机号与密码；修改联系方式需要
+对应验证码。默认一个账号只允许一台设备在线，连续失败会临时锁定。
+企业交付包默认不开放网页初始化，由部署者预置账号。详见 [docs/PLATFORM.md](docs/PLATFORM.md)。
 
 **1 分钟验证（无需任何外部账号，逐行复制即可）**：
 
@@ -96,7 +106,7 @@ curl.exe -s "http://127.0.0.1:8000/api/v1/dashboard?days=7"
 <http://127.0.0.1:8000/admin/> → 「名单」加一个品牌资产 → 「服务」页点「立即执行」跑一轮扫描
 → 「日志」页看命中详情与报告。完整演示脚本见 [docs/FAQ.md 第十二节](docs/FAQ.md#十二怎么演示最省事)。
 
-**跑一遍质量门禁**（与 CI 同款：静态检查 + 1131 项测试 + 前端构建）：
+**跑一遍质量门禁**（与 CI 同款：静态检查 + 1321 项测试 + 前端构建）：
 
 ```powershell
 powershell -File scripts/verify.ps1
@@ -113,7 +123,7 @@ powershell -File scripts/verify.ps1
 
 ```powershell
 powershell -File scripts/build-exe.ps1
-# 产物：dist/TrueSight.exe（已内置 Python 运行时与两个前端页面）
+# 产物：dist/TrueSight.exe（已内置 Python 运行时与前端页面）
 ```
 
 ```bash
@@ -197,7 +207,7 @@ bash scripts/build-elf.sh
 | L3 处置 | 自动取证（原文 + SHA-256 + 时间戳 + 清单） | ✅ 已实现 |
 | L3 处置 | 对外举报通道（默认只演练，人工确认后发送） | ✅ 已实现 |
 | 运维 | 周期任务调度（5 个任务，默认关闭） | ✅ 已实现 |
-| 运维 | 本地管理后台八页 + 审计日志 | ✅ 已实现 |
+| 运维 | 本地管理后台十页 + 审计日志 | ✅ 已实现 |
 | 呈现 | 公网态势 / 举报受理 / 拦截提示 + 管理后台 | ✅ 公网只读脱敏投影，管理接口仅 local 模式 |
 
 > 这张表本身就是「分级降级」的证据：每一项都能回答「为什么不做」或「缺什么才能做」。
@@ -211,17 +221,18 @@ bash scripts/build-elf.sh
 server/        FastAPI 服务端（单代码库双模式：local 全功能 / public 只读脱敏）
   app/core/      配置 · 日志 · 错误 · 安全 · 分级降级
   app/engine/    检测引擎（纯 Python，不依赖 FastAPI 与数据库）
-  app/services/  业务服务：名单 · 判定 · 举报 · 处置 · 取证 · 后台 · 设置
-  app/api/       路由（public 一组 / local 管理后台一组）
+  app/services/  业务服务：账号 · 租户 · 套餐订阅 · 名单 · 判定 · 举报 · 处置 · 取证 · 后台 · 设置
+  app/api/       路由（public / local 管理后台 / platform A 端 / open 开放情报）
   app/scheduler/ 周期任务编排与调度接线
   app/web.py     前端静态产物挂载
-  tests/         1131 项测试（与 app 结构镜像）
-frontend/      Vue 3 双前端（npm workspaces + Vite + TS）
+  tests/         1321 项测试（与 app 结构镜像）
+frontend/      Vue 3 三前端（npm workspaces + Vite + TS）
   apps/web-client/     公网侧：仿冒态势 / 提交举报 / 拦截提示
-  apps/admin-console/  本地管理后台：八页（含存储与检查）
+  apps/admin-console/  B 端管理后台（含登录、订阅、公告）
+  apps/root-console/   A 端平台控制台（仅 internal 构建打包）
   packages/shared/     共用的 API 客户端、类型契约、中文标签映射
 deploy/        Dockerfile（多阶段）· docker-compose · nginx 示例 · 部署清单
-scripts/       bootstrap · launch · run · verify · build-exe · build-elf（含跨平台依赖自检）
+scripts/       bootstrap · launch · run · verify · build-exe · build-elf · uv-sync（含跨平台依赖自检）
 docs/          使用教程 / 架构 / 检测 / 现状 / 算法 / 全流程 / 创新点 / 安全架构 / 防绕过 /
                加固 / 扩展 / 接口 / 数据与隐私 / 开发 / 部署 / FAQ
 ```
@@ -234,6 +245,7 @@ docs/          使用教程 / 架构 / 检测 / 现状 / 算法 / 全流程 / �
 | --- | --- |
 | 5 分钟跑起来 | 本页「快速开始」 |
 | 按界面逐页学会日常使用 | [docs/USAGE.md](docs/USAGE.md) |
+| 账号登录、套餐订阅、A 端与构建隔离 | [docs/PLATFORM.md](docs/PLATFORM.md) |
 | 看懂整体怎么运作 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
 | 搞清检测能力与评分怎么标定 | [docs/DETECTION.md](docs/DETECTION.md) |
 | 知道现在有什么、哪些没做、边界在哪 | [docs/STATUS.md](docs/STATUS.md) |
@@ -257,7 +269,7 @@ docs/          使用教程 / 架构 / 检测 / 现状 / 算法 / 全流程 / �
 
 | 约束 | 守门方式 |
 | --- | --- |
-| 每个模块先有全绿测试才进下一个模块 | 1131 项测试；`scripts/verify.ps1` 一键复现 |
+| 每个模块先有全绿测试才进下一个模块 | 1321 项测试；`scripts/verify.ps1` 一键复现 |
 | 测试绝不访问真实网络 | 注入假抓取器 / 假证书检查器 / 假简历源，或用 `respx` 打桩 |
 | 外部失败归一化为项目错误类型 | `app/core/errors.py`；上层不认识 httpx/sqlalchemy 异常 |
 | 降级必须可见 | 计划内能力必然落在 executed ∪ skipped（有专门用例） |

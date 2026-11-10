@@ -35,6 +35,9 @@ from app.db.session import Database
 
 logger = get_logger(__name__)
 
+#: 默认租户 ID（一期单机部署的唯一租户；新库由账号服务启动时创建）。
+DEFAULT_TENANT_ID = 1
+
 
 @dataclass(frozen=True, slots=True)
 class SettingSpec:
@@ -302,59 +305,59 @@ MUTABLE_SETTINGS: tuple[SettingSpec, ...] = (
     ),
     # -- 周期任务 ---------------------------------------------------------
     SettingSpec(
-        key="schedule.typosquat_scan_minutes",
-        path=("schedule", "typosquat_scan_minutes"),
+        key="schedule.typosquat_scan_seconds",
+        path=("schedule", "typosquat_scan_seconds"),
         label="形近域名扫描间隔",
         kind="int",
         scope="schedule",
-        unit="分钟",
-        minimum=1,
-        maximum=10_080,
-        note="默认 720（12 小时）。保存后调度器会立即按新间隔重建任务。",
+        unit="秒",
+        minimum=10,
+        maximum=604_800,
+        note="默认 43200（12 小时）。保存后调度器会立即按新间隔重建任务。",
     ),
     SettingSpec(
-        key="schedule.new_domain_watch_minutes",
-        path=("schedule", "new_domain_watch_minutes"),
+        key="schedule.new_domain_watch_seconds",
+        path=("schedule", "new_domain_watch_seconds"),
         label="新注册域名监控间隔",
         kind="int",
         scope="schedule",
-        unit="分钟",
-        minimum=1,
-        maximum=10_080,
-        note="默认 180（3 小时）；需要配置情报源才会真正产出。",
+        unit="秒",
+        minimum=10,
+        maximum=604_800,
+        note="默认 10800（3 小时）；需要配置情报源才会真正产出。",
     ),
     SettingSpec(
-        key="schedule.content_check_minutes",
-        path=("schedule", "content_check_minutes"),
+        key="schedule.content_check_seconds",
+        path=("schedule", "content_check_seconds"),
         label="历史命中重扫间隔",
         kind="int",
         scope="schedule",
-        unit="分钟",
-        minimum=1,
-        maximum=10_080,
-        note="默认 1440（每天）。重扫只升不降，不会把已确认的结论改弱。",
+        unit="秒",
+        minimum=10,
+        maximum=604_800,
+        note="默认 86400（每天）。重扫只升不降，不会把已确认的结论改弱。",
     ),
     SettingSpec(
-        key="schedule.forensics_minutes",
-        path=("schedule", "forensics_minutes"),
+        key="schedule.forensics_seconds",
+        path=("schedule", "forensics_seconds"),
         label="取证补齐间隔",
         kind="int",
         scope="schedule",
-        unit="分钟",
-        minimum=1,
-        maximum=10_080,
-        note="默认 60（每小时），只处理尚无证据的命中。",
+        unit="秒",
+        minimum=10,
+        maximum=604_800,
+        note="默认 3600（每小时），只处理尚无证据的命中。",
     ),
     SettingSpec(
-        key="schedule.abuse_report_minutes",
-        path=("schedule", "abuse_report_minutes"),
+        key="schedule.abuse_report_seconds",
+        path=("schedule", "abuse_report_seconds"),
         label="举报留痕间隔",
         kind="int",
         scope="schedule",
-        unit="分钟",
-        minimum=1,
-        maximum=10_080,
-        note="默认 1440（每天）；仅处理人工已确认的命中，且永远只演练。",
+        unit="秒",
+        minimum=10,
+        maximum=604_800,
+        note="默认 86400（每天）；仅处理人工已确认的命中，且永远只演练。",
     ),
     SettingSpec(
         key="schedule.task_timeout_seconds",
@@ -504,6 +507,18 @@ MUTABLE_SETTINGS: tuple[SettingSpec, ...] = (
 
 SPECS_BY_KEY: dict[str, SettingSpec] = {spec.key: spec for spec in MUTABLE_SETTINGS}
 
+#: 一期按分钟保存的周期任务键 → 二期按秒的新键。
+#:
+#: 只做一次性的键迁移，不改配置对象本身：旧值 ×60 后写入新键，旧键删除。
+#: 这样升级后不会出现「用户以为还是 720 分钟、实际回到默认 12 小时」的静默回退。
+LEGACY_SCHEDULE_KEYS: dict[str, str] = {
+    "schedule.typosquat_scan_minutes": "schedule.typosquat_scan_seconds",
+    "schedule.new_domain_watch_minutes": "schedule.new_domain_watch_seconds",
+    "schedule.content_check_minutes": "schedule.content_check_seconds",
+    "schedule.forensics_minutes": "schedule.forensics_seconds",
+    "schedule.abuse_report_minutes": "schedule.abuse_report_seconds",
+}
+
 
 def is_secret_setting(key: str) -> bool:
     """该设置项是否属于凭证类（日志/审计必须遮蔽）。"""
@@ -574,11 +589,30 @@ def _validate_ranges(pending: list[tuple[SettingSpec, Any]], settings: Settings)
 
 
 class SettingsStore:
-    """设置白名单的读写与运行时生效。"""
+    """设置白名单的读写与运行时生效。
 
-    def __init__(self, *, settings: Settings, database: Database) -> None:
+    租户隔离
+    --------
+    一期只有一个租户，键就是 ``settings`` 表的主键。二期允许多租户后，
+    如果给表加复合主键，SQLite 需要重建整张表，升级风险高；这里改用
+    **存储键命名空间**：默认租户继续用原键（旧数据零迁移），其他租户用
+    ``t<id>:<key>``。对外 API（``overrides`` / ``apply`` / ``reset``）仍以
+    逻辑键工作，调用方无感知。
+
+    只有默认租户的覆盖会写回进程级 :class:`Settings`：检测参数是部署级资源，
+    托管租户的差异化权益由套餐/配额层裁决（模块 8），不应各自改全局检测强度。
+    """
+
+    def __init__(
+        self,
+        *,
+        settings: Settings,
+        database: Database,
+        tenant_id: int = DEFAULT_TENANT_ID,
+    ) -> None:
         self._settings = settings
         self._database = database
+        self._tenant_id = int(tenant_id)
         # 构造时保存一份「部署基线」：之后界面覆盖只改 self._settings，
         # 重置时从这里恢复，而不是硬编码默认值 —— .env 里显式配置的值也应被尊重。
         self._defaults = settings.model_copy(deep=True)
@@ -588,19 +622,30 @@ class SettingsStore:
         """被本存储覆盖的进程设置对象。"""
         return self._settings
 
+    @property
+    def tenant_id(self) -> int:
+        return self._tenant_id
+
+    def for_tenant(self, tenant_id: int) -> SettingsStore:
+        """同一数据库、同一部署基线下的另一个租户视图。"""
+        return SettingsStore(
+            settings=self._settings,
+            database=self._database,
+            tenant_id=tenant_id,
+        )
+
     # -- 读取 -------------------------------------------------------------
 
     def overrides(self) -> dict[str, Any]:
-        """库内已有的覆盖值（键 → 值）。"""
+        """库内已有的覆盖值（逻辑键 → 值）。"""
+        stored = [self._storage_key(spec.key) for spec in MUTABLE_SETTINGS]
         with self._database.session_scope() as session:
             rows = list(
                 session.execute(
-                    select(SettingRecord).where(
-                        SettingRecord.key.in_([spec.key for spec in MUTABLE_SETTINGS])
-                    )
+                    select(SettingRecord).where(SettingRecord.key.in_(stored))
                 ).scalars()
             )
-        return {row.key: row.value for row in rows}
+        return {self._logical_key(row.key): row.value for row in rows}
 
     def current(self) -> list[SettingView]:
         """当前生效值清单。"""
@@ -634,15 +679,17 @@ class SettingsStore:
 
         with self._database.session_scope() as session:
             for spec, value in pending:
-                row = session.get(SettingRecord, spec.key)
+                storage_key = self._storage_key(spec.key)
+                row = session.get(SettingRecord, storage_key)
                 if row is None:
-                    session.add(SettingRecord(key=spec.key, value=value, scope=spec.scope))
+                    session.add(SettingRecord(key=storage_key, value=value, scope=spec.scope))
                 else:
                     row.value = value
                     row.scope = spec.scope
 
         for spec, value in pending:
-            self._write_back(spec, value)
+            if self._is_default:
+                self._write_back(spec, value)
             log_event(
                 logger,
                 logging.INFO,
@@ -651,6 +698,7 @@ class SettingsStore:
                 # 凭证类设置只记录「改过」，不把明文写进日志。
                 value="***" if spec.secret else value,
                 scope=spec.scope,
+                tenant_id=self._tenant_id,
             )
 
         overrides = self.overrides()
@@ -671,12 +719,13 @@ class SettingsStore:
         if target and target not in SCOPE_LABELS:
             raise InputError("未知的设置分组", detail={"scope": target})
         specs = [spec for spec in MUTABLE_SETTINGS if not target or spec.scope == target]
-        keys = [spec.key for spec in specs]
+        keys = [self._storage_key(spec.key) for spec in specs]
         with self._database.session_scope() as session:
             session.execute(delete(SettingRecord).where(SettingRecord.key.in_(keys)))
 
         for spec in specs:
-            self._write_back(spec, spec.read(self._defaults))
+            if self._is_default:
+                self._write_back(spec, spec.read(self._defaults))
 
         log_event(
             logger,
@@ -684,6 +733,7 @@ class SettingsStore:
             "可调设置已恢复默认",
             scope=target or "all",
             count=len(keys),
+            tenant_id=self._tenant_id,
         )
         # 返回「当前全部视图」与「本次实际重置条数」：分组重置时两者不同。
         return self.current(), len(keys)
@@ -691,9 +741,19 @@ class SettingsStore:
     def load(self) -> list[str]:
         """把库内覆盖值应用到进程设置（启动期调用）。
 
-        坏行（键不在白名单、值不合法、字段缺失）只跳过并留下告警 —— 一份坏配置
-        不该让服务起不来。
+        只有默认租户的覆盖会生效：进程级 :class:`Settings` 是部署基线，
+        非默认租户的差异化参数由套餐/配额层解释。坏行（键不在白名单、值不合法、
+        字段缺失）只跳过并留下告警 —— 一份坏配置不该让服务起不来。
         """
+        if not self._is_default:
+            log_event(
+                logger,
+                logging.WARNING,
+                "非默认租户的设置覆盖不写回进程设置",
+                tenant_id=self._tenant_id,
+            )
+            return []
+        self._migrate_legacy_schedule_keys()
         applied: list[str] = []
         for key, raw in self.overrides().items():
             spec = SPECS_BY_KEY.get(key)
@@ -712,7 +772,84 @@ class SettingsStore:
             log_event(logger, logging.INFO, "已应用库内设置覆盖", keys=applied)
         return applied
 
+    def _migrate_legacy_schedule_keys(self) -> int:
+        """把一期按分钟保存的周期任务覆盖值迁移为秒（幂等）。
+
+        规则：
+        * 新键不存在 → 旧值 ×60 写入新键；
+        * 新键已存在 → **以新键为准**，只删除旧键（避免覆盖用户升级后调过的值）；
+        * 旧值非法 → 只删除并告警，不让坏数据卡住启动；
+        * 换算后越界 → 夹到 10..604800 秒，并在日志里说明。
+        """
+        migrated = 0
+        with self._database.session_scope() as session:
+            rows = list(
+                session.execute(
+                    select(SettingRecord).where(SettingRecord.key.in_(LEGACY_SCHEDULE_KEYS))
+                ).scalars()
+            )
+            for row in rows:
+                target_key = LEGACY_SCHEDULE_KEYS[row.key]
+                raw = row.value
+                if isinstance(raw, bool) or not isinstance(raw, int | float):
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "忽略非法的旧版周期任务间隔，已清理",
+                        key=row.key,
+                    )
+                    session.delete(row)
+                    continue
+                seconds = round(float(raw) * 60)
+                clamped = max(10, min(604_800, seconds))
+                if clamped != seconds:
+                    log_event(
+                        logger,
+                        logging.WARNING,
+                        "旧版周期任务间隔超出新范围，已夹到边界",
+                        key=row.key,
+                        seconds=clamped,
+                    )
+                existing = session.get(SettingRecord, target_key)
+                if existing is None:
+                    session.add(SettingRecord(key=target_key, value=clamped, scope="schedule"))
+                    migrated += 1
+                else:
+                    log_event(
+                        logger,
+                        logging.INFO,
+                        "新旧周期任务间隔同时存在，以新键为准",
+                        legacy_key=row.key,
+                        key=target_key,
+                    )
+                session.delete(row)
+        if migrated:
+            log_event(
+                logger,
+                logging.WARNING,
+                "已把旧版分钟级周期任务间隔迁移为秒",
+                count=migrated,
+            )
+        return migrated
+
     # -- 内部 -------------------------------------------------------------
+
+    @property
+    def _is_default(self) -> bool:
+        return self._tenant_id == DEFAULT_TENANT_ID
+
+    def _storage_key(self, logical_key: str) -> str:
+        """逻辑键 → 存储键（默认租户沿用原键，旧数据零迁移）。"""
+        if self._is_default:
+            return logical_key
+        return f"t{self._tenant_id}:{logical_key}"
+
+    def _logical_key(self, storage_key: str) -> str:
+        """存储键 → 逻辑键（只解析本租户前缀）。"""
+        if self._is_default:
+            return storage_key
+        prefix = f"t{self._tenant_id}:"
+        return storage_key[len(prefix) :] if storage_key.startswith(prefix) else storage_key
 
     def _spec(self, key: str) -> SettingSpec:
         spec = SPECS_BY_KEY.get(key)
@@ -721,10 +858,17 @@ class SettingsStore:
         return spec
 
     def _view(self, spec: SettingSpec, override: Any) -> SettingView:
+        # 默认租户的覆盖已写回进程设置，直接读进程值最准确；非默认租户
+        # 不写回全局，因此以库内覆盖值作为「当前生效值」。
+        value = (
+            override
+            if (override is not None and not self._is_default)
+            else spec.read(self._settings)
+        )
         return SettingView(
             key=spec.key,
             label=spec.label,
-            value=spec.read(self._settings),
+            value=value,
             kind=spec.kind,
             scope=spec.scope,
             source="override" if override is not None else "default",
@@ -745,6 +889,7 @@ class SettingsStore:
 
 
 __all__ = [
+    "DEFAULT_TENANT_ID",
     "MUTABLE_SETTINGS",
     "SCOPE_LABELS",
     "SPECS_BY_KEY",

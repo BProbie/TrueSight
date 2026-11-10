@@ -131,6 +131,8 @@ interface StoredLogsState {
   logKeyword: string;
   logDays: string;
   logPage: number;
+  /** 举报投稿是否只看待处理；默认 true，采纳后条目才会从工作列表移出。 */
+  logOpenOnly: boolean;
   expandedIds: number[];
 }
 
@@ -157,7 +159,7 @@ function readLogsState(): Partial<StoredLogsState> {
       return Number.isInteger(value) && value >= 1 && value <= 100_000 ? value : undefined;
     };
 
-    const kind = (text('logKind', LOG_KINDS) as LogKind | undefined) ?? 'tasks';
+    const kind = (text('logKind', LOG_KINDS) as LogKind | undefined) ?? 'submissions';
     const statusPools: Record<LogKind, readonly string[]> = {
       tasks: Object.keys(TASK_STATUS_LABELS),
       audit: [''],
@@ -191,6 +193,7 @@ function readLogsState(): Partial<StoredLogsState> {
       logKeyword: text('logKeyword') ?? '',
       logDays: text('logDays', DAY_OPTIONS.map((item) => item.value)) ?? '',
       logPage: pageNumber('logPage'),
+      logOpenOnly: typeof data.logOpenOnly === 'boolean' ? data.logOpenOnly : true,
       expandedIds,
     };
   } catch {
@@ -242,12 +245,13 @@ const logs = ref<LogRow[]>([]);
 const logTotal = ref(0);
 const logPage = ref(restored.logPage ?? 1);
 const logLoading = ref(false);
-const logKind = ref<LogKind>(restored.logKind ?? 'tasks');
+const logKind = ref<LogKind>(restored.logKind ?? 'submissions');
 const logStatus = ref(restored.logStatus ?? '');
 const logAction = ref(restored.logAction ?? '');
 const logChannel = ref(restored.logChannel ?? '');
 const logKeyword = ref(restored.logKeyword ?? '');
 const logDays = ref(restored.logDays ?? '');
+const logOpenOnly = ref(restored.logOpenOnly);
 
 const error = ref('');
 const notice = ref('');
@@ -273,6 +277,7 @@ function logsSnapshot(): StoredLogsState {
     logKeyword: logKeyword.value,
     logDays: logDays.value,
     logPage: logPage.value,
+    logOpenOnly: logOpenOnly.value,
     expandedIds: [...expandedIds.value],
   };
 }
@@ -311,10 +316,10 @@ onBeforeUnmount(() => {
 });
 
 const logTabs: { key: LogKind; label: string }[] = [
+  { key: 'submissions', label: '举报投稿' },
+  { key: 'abuse', label: '举报留痕' },
   { key: 'tasks', label: '后台任务' },
   { key: 'audit', label: '审计日志' },
-  { key: 'abuse', label: '举报留痕' },
-  { key: 'submissions', label: '举报投稿' },
 ];
 
 const logColumns = computed<Record<LogKind, { key: string; label: string }[]>>(() => ({
@@ -341,6 +346,7 @@ const logColumns = computed<Record<LogKind, { key: string; label: string }[]>>((
   ],
   submissions: [
     { key: 'target_domain', label: '目标域名' },
+    { key: 'note', label: '补充说明' },
     { key: 'status', label: '状态' },
     { key: 'finding_id', label: '关联命中' },
     { key: 'submitter_hash_prefix', label: '举报人指纹' },
@@ -474,6 +480,7 @@ function logParams(extra: Record<string, string | number | undefined> = {}) {
     channel: kind === 'abuse' ? logChannel.value || undefined : undefined,
     keyword: logKeyword.value || undefined,
     days: logDays.value || undefined,
+    open_only: kind === 'submissions' && logOpenOnly.value ? true : undefined,
     ...extra,
   };
 }
@@ -616,6 +623,51 @@ async function dispose(id: number) {
   }
 }
 
+/**
+ * 确认仿冒后的「确定处理」：生成研判报告 + 一条演练举报留痕。
+ *
+ * 必须二次确认：这是会写留痕、进入处置流程的动作，虽然默认不对外发送。
+ */
+async function processFinding(id: number) {
+  const accepted = globalThis.confirm(
+    '确定处理会生成研判报告，并写入一条演练举报留痕（不对外发送）。是否继续？',
+  );
+  if (!accepted) return;
+  busy.value = true;
+  notice.value = '';
+  error.value = '';
+  try {
+    const result = await api.post<{
+      already_processed?: boolean;
+      processing?: DispositionResult;
+      processing_degraded?: boolean;
+    }>(`/admin/findings/${id}/process?confirm=true`, {});
+    if (result.already_processed) {
+      notice.value = '该命中已处理过，本次未重复执行';
+    } else if (result.processing?.degraded) {
+      notice.value = `已确定处理（存在降级）：${
+        [...result.processing.notes, ...result.processing.skipped].filter(Boolean).join('；') ||
+        '请查看审计日志'
+      }`;
+    } else {
+      notice.value = '已确定处理：已生成研判报告与演练举报留痕（未对外发送）';
+    }
+    await loadDetail(id);
+    await loadFindings();
+  } catch (caught) {
+    error.value = caught instanceof ApiError ? caught.message : '确定处理失败';
+  } finally {
+    busy.value = false;
+  }
+}
+
+/** 举报投稿的补充说明：列表只显示摘要，完整内容放到 title 里。 */
+function notePreview(value: unknown): string {
+  const text = String(value ?? '').trim();
+  if (!text) return '—';
+  return text.length > 40 ? `${text.slice(0, 40)}…` : text;
+}
+
 /** 举报投稿是否还在待处理流程中（决定是否显示确认/排除按钮）。 */
 function submissionIsOpen(status: unknown): boolean {
   return ['received', 'pending_review', 'auto_verified'].includes(String(status));
@@ -635,14 +687,14 @@ async function reviewSubmission(id: number, decision: 'accepted' | 'rejected') {
       notice.value = '已排除该举报投稿';
     } else if (result.finding) {
       notice.value = result.disposition?.degraded
-        ? `已采纳投稿并确认关联命中，条目已移入「确认仿冒」；举报留痕存在降级：${
+        ? `已采纳投稿并确认仿冒，条目已移入「确认仿冒」；举报留痕存在降级：${
             [...result.disposition.notes, ...result.disposition.skipped]
               .filter(Boolean)
               .join('；') || '请查看审计日志'
           }`
-        : '已采纳投稿并确认关联命中，条目已移入「确认仿冒」，同时生成举报留痕';
+        : '已采纳投稿并确认仿冒，条目已移入「确认仿冒」，同时生成举报留痕';
     } else {
-      notice.value = '已采纳投稿（该投稿没有关联命中，仅更新投稿状态）';
+      notice.value = '已采纳投稿，条目已移入「确认仿冒」';
     }
     await Promise.all([loadLogs(), loadFindings()]);
   } catch (caught) {
@@ -1086,7 +1138,7 @@ onActivated(refreshAll);
       </div>
     </div>
 
-    <table class="findings-table">
+    <table class="findings-table expandable-table">
       <!-- 固定列宽：展开行不参与宽度计算，避免展开/收起时各列左右跳动。 -->
       <colgroup>
         <col style="width: 23%" />
@@ -1112,7 +1164,12 @@ onActivated(refreshAll);
       </thead>
       <tbody>
         <template v-for="finding in findings" :key="finding.id">
-          <tr :class="{ 'row-expanded': expandedIds.has(finding.id) }">
+          <tr
+            :class="{
+              'row-expanded': expandedIds.has(finding.id),
+              'row-dismissed': finding.status === 'dismissed',
+            }"
+          >
             <td>
               {{ finding.domain }}
               <div class="muted">{{ finding.url || '—' }}</div>
@@ -1175,6 +1232,15 @@ onActivated(refreshAll);
                       确认仿冒
                     </button>
                     <button
+                      v-if="findingView === 'confirmed'"
+                      class="primary small"
+                      type="button"
+                      :disabled="busy || !!detailsById[finding.id].processed_at"
+                      @click="processFinding(finding.id)"
+                    >
+                      {{ detailsById[finding.id].processed_at ? '已处理' : '确定处理' }}
+                    </button>
+                    <button
                       class="ghost small"
                       :class="{ danger: findingView === 'confirmed' }"
                       type="button"
@@ -1221,6 +1287,29 @@ onActivated(refreshAll);
                             ? `${formatTime(detailsById[finding.id].reviewed_at)}（${detailsById[finding.id].reviewed_by}）`
                             : '—'
                         }}
+                      </dd>
+                    </div>
+                    <div v-if="findingView === 'confirmed'">
+                      <dt>确定处理</dt>
+                      <dd>
+                        <template v-if="detailsById[finding.id].processed_at">
+                          {{ formatTime(detailsById[finding.id].processed_at) }}（{{
+                            detailsById[finding.id].processed_by || '—'
+                          }}）
+                          <span
+                            v-if="detailsById[finding.id].processing_degraded"
+                            class="badge warn"
+                          >
+                            存在降级
+                          </span>
+                        </template>
+                        <span v-else>
+                          {{
+                            detailsById[finding.id].processing_state === 'failed'
+                              ? '上次处理失败，可重试'
+                              : '尚未处理'
+                          }}
+                        </span>
                       </dd>
                     </div>
                   </dl>
@@ -1382,6 +1471,10 @@ onActivated(refreshAll);
           </option>
         </select>
       </label>
+      <label v-if="logKind === 'submissions'" class="checkbox">
+        <input v-model="logOpenOnly" type="checkbox" @change="applyLogFilters" />
+        <span>只看待处理</span>
+      </label>
       <label>
         <span>时间范围</span>
         <select v-model="logDays" @change="applyLogFilters">
@@ -1453,6 +1546,9 @@ onActivated(refreshAll);
                 </a>
               </div>
             </template>
+            <span v-else-if="column.key === 'note'" class="muted" :title="String(row.note ?? '')">
+              {{ notePreview(row.note) }}
+            </span>
             <span v-else-if="column.key === 'created_at'" class="muted">
               {{ formatTime(row[column.key] as string) }}
             </span>

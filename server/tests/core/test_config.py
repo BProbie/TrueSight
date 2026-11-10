@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -244,7 +245,18 @@ def test_security_warnings_flag_placeholder_secret() -> None:
     # 中文为主、英文为辅：界面先给中文结论，括号里保留英文原文便于排查。
     assert "主密钥" in secret_warning and "占位值" in secret_warning
     assert "placeholder" in secret_warning
-    assert make_settings(secret_key="a-real-key").security_warnings() == []
+    assert (
+        make_settings(
+            secret_key="a-real-key", auth={"verification_mode": "strict"}
+        ).security_warnings()
+        == []
+    )
+
+
+def test_security_warnings_flag_stub_verification() -> None:
+    warnings = make_settings().security_warnings()
+    joined = " ".join(warnings)
+    assert "stub" in joined and "任意验证码" in joined
 
 
 def test_security_warnings_for_unsafe_public_mode() -> None:
@@ -260,9 +272,10 @@ def test_security_warnings_for_unsafe_public_mode() -> None:
         features={"abuse_channel_enabled": True},
     )
     warnings = settings.security_warnings()
-    assert len(warnings) == 4
+    assert len(warnings) == 5
     joined = " ".join(warnings)
     assert "SSRF" in joined and "debug" in joined and "举报通道" in joined
+    assert "stub" in joined
 
 
 def test_public_mode_without_warnings_when_hardened() -> None:
@@ -270,8 +283,29 @@ def test_public_mode_without_warnings_when_hardened() -> None:
         mode="public",
         debug=False,
         secret_key="a-real-key",
+        auth={"verification_mode": "strict"},
     )
     assert settings.security_warnings() == []
+
+
+def test_compatibility_warnings_flag_legacy_minute_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TRUESIGHT_SCHEDULE__FORENSICS_MINUTES", "60")
+
+    warnings = make_settings().compatibility_warnings()
+
+    assert len(warnings) == 1
+    assert "FORENSICS_MINUTES" in warnings[0]
+    assert "*_SECONDS" in warnings[0]
+
+
+def test_compatibility_warnings_are_empty_without_legacy_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key in list(os.environ):
+        if key.startswith("TRUESIGHT_SCHEDULE__") and key.endswith("_MINUTES"):
+            monkeypatch.delenv(key, raising=False)
+
+    assert make_settings().compatibility_warnings() == []
 
 
 # ---------------------------------------------------------------------------

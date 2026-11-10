@@ -148,7 +148,7 @@ function goBack() {
         </tr>
         <tr>
           <th>人机验证</th>
-          <td class="muted">{{ humanToken ? '已获取挑战票据（演示实现）' : '未获取' }}</td>
+          <td class="muted">{{ humanToken ? '已获取挑战票据' : '未获取' }}</td>
         </tr>
       </tbody>
     </table>

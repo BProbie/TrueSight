@@ -10,7 +10,7 @@
 「发现 → 研判 → 取证 → 处置 → 态势」的可解释、可降级、隐私最小化本地流水线。
 外链拦截是最低延迟的旁路入口（不改被保护站点源码），但不是唯一入口。
 
-仓库三块：`server/`（FastAPI + 检测引擎）、`frontend/`（Vue 3 双前端）、`deploy/`（部署编排）。
+仓库三块：`server/`（FastAPI + 检测引擎）、`frontend/`（Vue 3 三前端：公网 / 企业 / 平台）、`deploy/`（部署编排）。
 
 ## 二、命令速查（照抄即可）
 
@@ -34,6 +34,10 @@ cd server
 .\.venv\Scripts\python.exe -m pytest -p no:cacheprovider
 .\.venv\Scripts\python.exe -m ruff check app tests
 .\.venv\Scripts\python.exe -m ruff format --check app tests
+
+# uv 依赖同步（二期；需先安装 uv）
+powershell -File scripts/uv-sync.ps1            # 开发依赖
+powershell -File scripts/uv-sync.ps1 -Frozen    # 严格按 uv.lock（CI/交付）
 
 # 只跑某一块 / 按名字过滤
 .\.venv\Scripts\python.exe -m pytest tests/engine -q
@@ -82,6 +86,11 @@ npm run dev:admin      # 开发服务 5174（/api 代理到 8000）
 | 证据链 | `app/engine/forensics/` |
 | 评估编排 | `app/engine/pipeline.py`（唯一出口；新能力务必结算 executed/skipped） |
 | 判定 / 举报 / 取证 / 处置 / 后台 | `app/services/` |
+| 租户 / 账号 / 登录 / 会话 / CSRF | `app/services/accounts.py`、`app/services/tenancy.py`、`app/core/auth_guard.py`、`app/api/local/auth.py` |
+| 注册 / 验证码找回 / 个人资料 / 头像 | `app/services/accounts.py`（`register_tenant` / `recover_password` / `update_profile`）、`app/services/verification.py` |
+| 套餐 / 订阅 / 权益版本 / 资产配额 | `app/services/plans.py`、`app/api/local/subscription.py` |
+| A 端平台控制台 / 公告 | `app/services/platform.py`、`app/api/platform/root.py`（仅 internal 构建） |
+| 构建版本隔离（B 端 / B+A） | `app/core/build_info.py`、`scripts/build-exe.ps1`、`scripts/build-elf.sh` |
 | 后台任务与调度 | `app/scheduler/` |
 | 接口 | `app/api/public/`（公网）、`app/api/local/`（管理后台） |
 | 前端契约与客户端 | `frontend/packages/shared/src/` |
@@ -120,6 +129,9 @@ npm run dev:admin      # 开发服务 5174（/api 代理到 8000）
 | Windows 与 WSL 共用 `server/.venv` | Windows 脚本会检查 `pyvenv.cfg` 并自动重建；Linux 侧（`launch.sh` / `build-elf.sh`）改用 `server/.venv-linux`，不再删除 Windows venv |
 | 直接采信 `X-Forwarded-For` | 客户端可伪造；只有配置 `abuse.trusted_proxies` 后才解析（`app/utils/net.py`） |
 | 给页面加 CSP 时放行内联脚本 | 会抵消 XSS 防护；统一在 `app/core/http_security.py` 维护 |
+| A 端注册绕过部署令牌，或把新账号直接建成 OWNER | 平台注册默认应只创建只读 ANALYST；写权限必须由现有 OWNER 显式授予 |
+| 把验证码明文写入日志、列表接口或 `repr` | 验证码等价于临时改密凭证；日志只记录脱敏目标与渠道 |
+| 在 `stub` 模式下对外宣称「验证码已发送」 | 该模式不会真正发送，界面必须明确提示任意验证码可通过 |
 | 让设置页参与 `KeepAlive` 缓存 | 未保存的草稿会跨菜单残留，用户会误以为参数已生效；`App.vue` 的 `exclude` 必须保留 `SettingsView` |
 | 「清空命中」连带删除确认/上报/解决记录 | 这些是已定性结论而非待办；清空只允许删除待处理状态，撤回确认走 `findings/exclude-confirmed` |
 | 大改后不跑 `verify.ps1` 就宣称完成 | 门禁包含全部测试 + 静态检查 + 前端构建 |

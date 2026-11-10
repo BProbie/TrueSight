@@ -124,6 +124,24 @@ class ListEntryUpdateRequest(_Request):
     expires_at: datetime | None = None
 
 
+class ListBatchCreateRequest(_Request):
+    """批量新增名单 / 字典条目。"""
+
+    list_type: ListType
+    kind: ListEntryKind | None = Field(
+        default=None, description="省略时：字典集=keyword，其他=domain"
+    )
+    values: list[str] = Field(min_length=1, max_length=1000)
+    reason: str = Field(default="", max_length=255)
+    expires_at: datetime | None = None
+
+
+class ListBatchDeleteRequest(_Request):
+    """批量删除名单条目（只接受真实条目 id）。"""
+
+    ids: list[int] = Field(min_length=1, max_length=1000)
+
+
 # ---------------------------------------------------------------------------
 # 设置
 # ---------------------------------------------------------------------------
@@ -133,6 +151,18 @@ class SettingsUpdateRequest(_Request):
     """批量更新白名单设置项（只接受 ``MUTABLE_SETTINGS`` 里的键）。"""
 
     values: dict[str, Any] = Field(description="键 → 目标值")
+
+
+class IntelClientCreateRequest(_Request):
+    """创建对外开放情报接口的调用方。"""
+
+    name: str = Field(min_length=1, max_length=64, description="客户端名称（唯一）")
+    scopes: list[Literal["intel.confirmed", "intel.processed"]] = Field(
+        default_factory=lambda: ["intel.confirmed", "intel.processed"],
+        description="允许访问的 feed",
+    )
+    rate_limit_per_minute: int = Field(default=60, ge=1, le=600)
+    notes: str = Field(default="", max_length=500)
 
 
 # ---------------------------------------------------------------------------

@@ -10,6 +10,8 @@
 #
 # 用法：
 #   powershell -File scripts/build-exe.ps1
+#   powershell -File scripts/build-exe.ps1 -Edition business  # 仅 B 端（对外交付）
+#   powershell -File scripts/build-exe.ps1 -Edition internal  # B+A（自留，默认）
 #   powershell -File scripts/build-exe.ps1 -Clean                 # 清理后重建
 #   powershell -File scripts/build-exe.ps1 -SkipFrontend          # 已构建过前端
 #   powershell -File scripts/build-exe.ps1 -OutputDir release     # 自定义输出目录
@@ -20,6 +22,8 @@
 
 param(
     [string]$OutputDir = "dist",
+    [ValidateSet("business", "internal")]
+    [string]$Edition = "internal",
     [switch]$SkipFrontend,
     [switch]$Clean
 )
@@ -62,7 +66,7 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 if (-not $SkipFrontend) {
-    Write-Host "==> 构建前端（产物会打进可执行文件）" -ForegroundColor Cyan
+    Write-Host "==> 构建前端（版本：$Edition，产物会打进可执行文件）" -ForegroundColor Cyan
     Push-Location $frontend
     try {
         $env:npm_config_cache = Join-Path $frontend ".npm-cache"
@@ -72,7 +76,11 @@ if (-not $SkipFrontend) {
             npm install --no-audit --no-fund --include=optional
             if ($LASTEXITCODE -ne 0) { throw "前端依赖安装失败" }
         }
-        npm run build
+        if ($Edition -eq "business") {
+            npm run build:business
+        } else {
+            npm run build:internal
+        }
         if ($LASTEXITCODE -ne 0) { throw "前端构建失败" }
     } finally {
         Pop-Location
@@ -81,7 +89,12 @@ if (-not $SkipFrontend) {
 
 $webDist = Join-Path $frontend "apps\web-client\dist"
 $adminDist = Join-Path $frontend "apps\admin-console\dist"
-foreach ($dist in @($webDist, $adminDist)) {
+$rootDist = Join-Path $frontend "apps\root-console\dist"
+$requiredDists = @($webDist, $adminDist)
+if ($Edition -eq "internal") {
+    $requiredDists += $rootDist
+}
+foreach ($dist in $requiredDists) {
     if (-not (Test-Path (Join-Path $dist "index.html"))) {
         throw "缺少前端产物：$dist。请先执行 npm run build，或去掉 -SkipFrontend。"
     }
@@ -99,12 +112,18 @@ $distPath = Join-Path $root $OutputDir
 $workPath = Join-Path $root "build\pyinstaller"
 $specPath = Join-Path $root "build"
 
+# 版本写进产物内部（PyInstaller 的 _MEIPASS），而不是依赖目标机环境变量：
+# 环境变量可被改写，构建元数据不会，这是「企业包没有 A 端」的最终边界。
+$editionFile = Join-Path $specPath "edition.txt"
+New-Item -ItemType Directory -Force -Path $specPath | Out-Null
+Set-Content -Path $editionFile -Value $Edition -Encoding ASCII -NoNewline
+
 if ($Clean) {
     if (Test-Path $distPath) { Remove-Item -Recurse -Force $distPath }
     if (Test-Path $workPath) { Remove-Item -Recurse -Force $workPath }
 }
 
-Write-Host "==> 运行 PyInstaller（onefile，含前端产物）" -ForegroundColor Cyan
+Write-Host "==> 运行 PyInstaller（onefile，版本：$Edition）" -ForegroundColor Cyan
 $pyInstallerArgs = @(
     "-m", "PyInstaller",
     "--noconfirm", "--clean",
@@ -117,9 +136,19 @@ $pyInstallerArgs = @(
     "--collect-submodules", "uvicorn",
     "--collect-submodules", "apscheduler",
     "--hidden-import", "sqlalchemy.dialects.sqlite.pysqlite",
+    "--add-data", "$editionFile;.",
     "--add-data", "$webDist;frontend/apps/web-client/dist",
     "--add-data", "$adminDist;frontend/apps/admin-console/dist"
 )
+if ($Edition -eq "internal") {
+    $pyInstallerArgs += @("--add-data", "$rootDist;frontend/apps/root-console/dist")
+} else {
+    # 企业包：把平台路由与服务模块从产物中彻底剔除（双保险：运行时也不装配）。
+    $pyInstallerArgs += @(
+        "--exclude-module", "app.api.platform",
+        "--exclude-module", "app.services.platform"
+    )
+}
 if (Test-Path $iconPath) {
     $pyInstallerArgs += @("--icon", $iconPath)
 }
@@ -145,7 +174,7 @@ if (Test-Path $imgSource) {
 }
 
 Write-Host ""
-Write-Host "打包完成：$exe（$sizeMb MB）" -ForegroundColor Green
+Write-Host "打包完成：$exe（$sizeMb MB，版本：$Edition）" -ForegroundColor Green
 Write-Host "运行方式：双击 TrueSight.exe，或执行 `"$exe`" --port 8000 --no-browser" -ForegroundColor Green
 Write-Host "数据目录：exe 旁的 data\\（数据库、证据、日志都写在这里）。" -ForegroundColor Yellow
 Write-Host "配置：exe 旁的 truesight.config.json（Logo/端口/公网）与 .env（密钥/开关）；命令行参数仍可覆盖。" -ForegroundColor Yellow

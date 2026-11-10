@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 from app.core.config import Settings
 from app.main import create_app
-from app.web import admin_console_dist, mount_frontends, web_client_dist
+from app.web import admin_console_dist, mount_frontends, root_console_dist, web_client_dist
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -62,7 +62,7 @@ def test_dist_paths_follow_the_repository_layout(tmp_path: Path) -> None:
 def test_missing_frontends_are_skipped(bare_app: FastAPI, tmp_path: Path) -> None:
     mounted = mount_frontends(bare_app, make_settings(tmp_path))
 
-    assert mounted == {"web_client": False, "admin_console": False}
+    assert mounted == {"web_client": False, "admin_console": False, "root_console": False}
     # 没挂任何东西：路由表里不应出现静态文件挂载
     assert not any(getattr(route, "name", "") == "web-client" for route in bare_app.routes)
 
@@ -105,10 +105,31 @@ def test_admin_console_is_mounted_only_in_local_mode(tmp_path: Path) -> None:
     )
     with TestClient(local_app) as client:
         assert "管理后台" in client.get("/admin/").text
+        redirect = client.get("/admin", follow_redirects=False)
+        assert redirect.status_code == 307
+        assert redirect.headers["location"] == "/admin/"
 
     public_app = FastAPI()
     mounted = mount_frontends(public_app, make_settings(tmp_path, mode="public"))
     assert mounted["admin_console"] is False
+
+
+def test_root_console_is_mounted_only_in_internal_edition(tmp_path: Path) -> None:
+    """A 端产物只在 B+A 构建挂载；企业构建即使目录存在也不会暴露。"""
+    build_dist(tmp_path, "root-console", ADMIN_INDEX)
+
+    internal_app = FastAPI()
+    mounted = mount_frontends(internal_app, make_settings(tmp_path))
+    assert mounted["root_console"] is True
+    with TestClient(internal_app) as client:
+        assert "管理后台" in client.get("/root/").text
+        assert client.get("/root", follow_redirects=False).status_code == 307
+
+    business_settings = make_settings(tmp_path).model_copy(update={"edition": "business"})
+    business_app = FastAPI()
+    business = mount_frontends(business_app, business_settings)
+    assert business["root_console"] is False
+    assert root_console_dist(business_settings).name == "dist"
 
 
 def test_api_routes_win_over_the_root_mount(tmp_path: Path) -> None:

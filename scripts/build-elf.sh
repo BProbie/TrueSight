@@ -10,8 +10,9 @@
 # 里直接运行会得到明确的错误提示，而不是一个无法执行的“伪 Linux 产物”。
 #
 # 用法：
-#   bash scripts/build-elf.sh                  # 构建前端 + ELF
-#   bash scripts/build-elf.sh --skip-frontend  # 复用已有前端产物
+#   bash scripts/build-elf.sh                          # 构建前端 + ELF（B+A，默认）
+#   bash scripts/build-elf.sh --edition business       # 仅 B 端（对外交付）
+#   bash scripts/build-elf.sh --skip-frontend          # 复用已有前端产物
 #
 # 虚拟环境：默认使用 server/.venv-linux（Linux 专用），绝不删除/改写
 # Windows 的 server/.venv；只有现有 server/.venv 本身就是 Linux 布局时才复用它。
@@ -46,10 +47,19 @@ warn() { printf '\033[33m!!\033[0m %s\n' "$1"; }
 fail() { printf '\033[31m[错误]\033[0m %s\n' "$1" >&2; exit 1; }
 
 SKIP_FRONTEND=0
-case "${1:-}" in
-    --skip-frontend) SKIP_FRONTEND=1 ;;
-    "") ;;
-    *) fail "未知参数：$1（只支持 --skip-frontend）" ;;
+EDITION=internal
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --skip-frontend) SKIP_FRONTEND=1 ;;
+        --edition) EDITION="${2:-}"; shift ;;
+        --edition=*) EDITION="${1#*=}" ;;
+        *) fail "未知参数：$1（支持 --skip-frontend / --edition business|internal）" ;;
+    esac
+    shift
+done
+case "$EDITION" in
+    business|internal) ;;
+    *) fail "版本只能是 business 或 internal，收到：$EDITION" ;;
 esac
 
 # -- 1) 平台与 Python --------------------------------------------------------
@@ -91,17 +101,25 @@ fi
 # -- 4) 前端产物 -------------------------------------------------------------
 WEB_DIST="$FRONTEND/apps/web-client/dist"
 ADMIN_DIST="$FRONTEND/apps/admin-console/dist"
+ROOT_DIST="$FRONTEND/apps/root-console/dist"
 
 if [ "$SKIP_FRONTEND" -eq 0 ]; then
     command -v npm >/dev/null 2>&1 \
         || fail "未找到 npm。构建前端需要 Node 20+；可加 --skip-frontend 复用已有产物。"
-    info "构建前端页面"
+    info "构建前端页面（版本：$EDITION）"
     ensure_frontend_deps "$FRONTEND"
-    ( cd "$FRONTEND" && npm run build )
+    if [ "$EDITION" = "business" ]; then
+        ( cd "$FRONTEND" && npm run build:business )
+    else
+        ( cd "$FRONTEND" && npm run build:internal )
+    fi
 fi
 
 [ -f "$WEB_DIST/index.html" ] || fail "缺少公网侧前端产物：$WEB_DIST"
 [ -f "$ADMIN_DIST/index.html" ] || fail "缺少管理后台前端产物：$ADMIN_DIST"
+if [ "$EDITION" = "internal" ]; then
+    [ -f "$ROOT_DIST/index.html" ] || fail "缺少平台控制台前端产物：$ROOT_DIST"
+fi
 
 # -- 5) PyInstaller onefile --------------------------------------------------
 DIST="$ROOT/dist/linux"
@@ -109,21 +127,32 @@ WORK="$ROOT/build/pyinstaller-linux"
 SPEC="$ROOT/build"
 ENTRY="$SERVER/run_server.py"
 
-info "运行 PyInstaller（onefile ELF，含前端产物）"
-"$PYTHON" -m PyInstaller \
-    --noconfirm --clean \
-    --onefile --console \
-    --name TrueSight \
-    --distpath "$DIST" \
-    --workpath "$WORK" \
-    --specpath "$SPEC" \
-    --paths "$SERVER" \
-    --collect-submodules uvicorn \
-    --collect-submodules apscheduler \
-    --hidden-import sqlalchemy.dialects.sqlite.pysqlite \
-    --add-data "$WEB_DIST:frontend/apps/web-client/dist" \
-    --add-data "$ADMIN_DIST:frontend/apps/admin-console/dist" \
-    "$ENTRY"
+mkdir -p "$SPEC"
+printf '%s' "$EDITION" > "$SPEC/edition.txt"
+
+info "运行 PyInstaller（onefile ELF，版本：$EDITION）"
+PYI_ARGS=(
+    --noconfirm --clean
+    --onefile --console
+    --name TrueSight
+    --distpath "$DIST"
+    --workpath "$WORK"
+    --specpath "$SPEC"
+    --paths "$SERVER"
+    --collect-submodules uvicorn
+    --collect-submodules apscheduler
+    --hidden-import sqlalchemy.dialects.sqlite.pysqlite
+    --add-data "$SPEC/edition.txt:."
+    --add-data "$WEB_DIST:frontend/apps/web-client/dist"
+    --add-data "$ADMIN_DIST:frontend/apps/admin-console/dist"
+)
+if [ "$EDITION" = "internal" ]; then
+    PYI_ARGS+=( --add-data "$ROOT_DIST:frontend/apps/root-console/dist" )
+else
+    # 企业包：平台路由与服务模块不进入产物（运行期也不会装配）。
+    PYI_ARGS+=( --exclude-module app.api.platform --exclude-module app.services.platform )
+fi
+"$PYTHON" -m PyInstaller "${PYI_ARGS[@]}" "$ENTRY"
 
 ELF="$DIST/TrueSight"
 [ -f "$ELF" ] || fail "未找到输出文件：$ELF"
@@ -145,7 +174,7 @@ if command -v file >/dev/null 2>&1; then
 fi
 SIZE_MB="$(du -m "$ELF" | cut -f1)"
 
-info "打包完成：$ELF（${SIZE_MB} MB）"
+info "打包完成：$ELF（${SIZE_MB} MB，版本：$EDITION）"
 cat <<EOF
 
 运行方式：

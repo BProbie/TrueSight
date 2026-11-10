@@ -1,6 +1,6 @@
 # 项目现状、能力边界与改进清单
 
-> 快照时间：2026-10-25 · 版本 `1.0.0`（stable）· 后端 **1131 项测试**全绿。
+> 快照时间：2026-11-10 · 版本 `1.1.0` · 后端 **1321 项测试**全绿。
 > 这篇文档回答三个问题：**现在有什么、哪些只是条件可用、哪些明确没做**。
 
 ## 一、一句话现状
@@ -15,19 +15,24 @@ TrueSight 已经是一条可运行、可解释、可降级的本地流水线：
 | 领域 | 能力 | 入口 / 证据 | 边界 |
 | --- | --- | --- | --- |
 | 出站判定 | `GET /api/v1/goto` 放行 / 确认页 / 拦截 / JSON 裁决 | [API](API.md#1-出站跳转中转-get-apiv1goto) | 依赖目标站点可达；受 2500ms 预算约束 |
-| 安全 | CSP/安全响应头、SSRF 逐跳、签名票据、限流、人机验证、受信代理 | [SECURITY-ARCHITECTURE](SECURITY-ARCHITECTURE.md) | 管理后台无 RBAC；人机验证为演示实现；票据未做服务端一次性消费 |
+| 安全 | CSP/安全响应头、SSRF 逐跳、签名票据、限流、人机验证、受信代理、登录/会话/CSRF | [SECURITY-ARCHITECTURE](SECURITY-ARCHITECTURE.md)、[PLATFORM](PLATFORM.md) | 租户角色已落地；检测数据表尚未全量按租户隔离 |
 | 域名层 | 形近候选生成、可疑度筛查、新域监控框架 | `app/engine/dga/` | 候选生成有上限；不是全量 DNS 测绘 |
 | 内容层 | robots 遵从、逐跳 SSRF、体积上限、文本语义 | `app/engine/crawler/`、`analyzers/text_semantic.py` | robots 禁止时明确跳过 |
 | 证书/备案 | TLS 证书特征；ICP 查询接口 | `analyzers/ssl_icp.py` | ICP 默认无 provider，明确降级 |
 | 评分 | 分层加权 + 策略下限 + 风险等级/意图 | `engine/scoring/` | 权重是标定值，需真实样本持续校准 |
 | AI | 可疑灰区复核（35–59 分，最多 +20，只升不降）；报告生成 | `engine/judgement.py`、`engine/reporting/` | 未配置模型时明确降级，不伪造结论 |
-| 命中 | 可注册域去重、状态机、审核、任务成果 | `services/findings.py`、`services/admin.py` | 单机 SQLite；没有多租户 |
+| 命中 | 可注册域去重、状态机、审核、任务成果 | `services/findings.py`、`services/admin.py` | 单机 SQLite；检测数据仍是共享表，未做多企业隔离 |
+| 账号 | 租户/成员、scrypt 密码、会话、单设备、锁定、CSRF、邮箱/手机号登录、注册双验证码、联系方式修改验证、注销账号 | `services/accounts.py`、`services/verification.py`、`api/local/auth.py` | 企业构建强制登录；默认 `stub` 演示模式，未接真实邮件/短信 |
+| 订阅 | 免费/VIP/SVIP、月价与特权清单、权益版本按生效时间、租户覆盖、资产配额 | `services/plans.py`、`api/local/subscription.py` | 未接支付；配额锁为单进程 |
+| A 端 | `/root` 平台总览（含套餐/租户/成员分布环形图）、租户/成员/权益/公告管理；分析员可发布公告 | `services/platform.py`、`api/platform/root.py` | 仅 `internal` 构建；平台账号独立租户 |
+| 公告 | 全体/指定租户、草稿、预约生效 | `services/announcements.py`、`api/local/announcements.py` | 只在 B 端管理后台展示，无邮件/短信 |
 | 证据 | SHA-256、清单、自校验、证据索引与下载 | `engine/forensics/`、`services/evidence.py` | 本地文件；没有第三方时间戳/公证 |
 | 处置 | 确认仿冒、排除、批量退回确认记录、取证与报告、举报留痕 | `services/disposition.py`、`services/abuse.py`、`services/admin.py` | 默认 `dry_run`，不自动对外发送 |
 | 举报 | 人工举报受理、初筛、审核、关联命中 | `services/report.py` | 受保护资产/白名单直接拒绝 |
 | 调度 | 5 类任务（形近扫描/新域监控/重扫/取证/留痕） | `scheduler/` | **默认关闭**；需管理员开启 |
 | 看板 | 脱敏投影、聚合统计、趋势、自动回填 | `services/dashboard.py`、`services/findings.py` | 公网只看投影，不含原始证据 |
-| 管理后台 | 首页 / 名单 / 模型 / 服务 / 日志 / 设置 / 存储 / 检查 | `frontend/apps/admin-console` | 只在 `local` 模式挂载 |
+| 管理后台 | 总览 / 公告 / 名单 / 模型 / 服务 / 日志 / 设置 / 订阅 / 存储 / 检查，以及头像入口「我的」 | `frontend/apps/admin-console` | 只在 `local` 模式挂载；含注册/找回/公告横幅 |
+| A 端前端 | 平台总览（含分布环形图）/ 租户 / 套餐 / 公告 / 我的 | `frontend/apps/root-console` | 只在 `internal` 构建打包 |
 | 公网前端 | 仿冒态势 / 提交举报 / 拦截提示；侧栏可拉伸 | `frontend/apps/web-client` | 无管理接口 |
 | 站点配置 | 根目录 `truesight.config.json`：Logo/Favicon、端口、公网、Host、默认窗口 | `app/core/site_config.py` | 修改后需重启 |
 | 分发 | Windows `TrueSight.exe`；Linux `TrueSight` ELF | `scripts/build-exe.ps1`、`build-elf.sh` | 不能跨平台交叉编译 |
@@ -55,8 +60,12 @@ TrueSight 已经是一条可运行、可解释、可降级的本地流水线：
 * **不是 WAF / 反向代理**：只裁决「用户点击外链」这一刻，不接管站点全部流量；
 * **不是自动取证机器人**：证据采集基于一次页面抓取与结构化快照，不做长期监测；
 * **不是自动删除/下架系统**：对外举报默认演练，真实提交需人工确认；
-* **不做多用户/RBAC**：管理后台固定 `local-admin`，靠运行模式与网络边界隔离；
-* **不做云端多租户**：SQLite + 单进程是刻意选择，横向扩展需换 PostgreSQL 与任务队列；
+* **不做支付/发票/退款**：订阅页只开通权益，真实收款由外部流程完成，界面不假装扣费；
+* **检测数据未全量租户隔离**：账号、会话、设置、订阅与公告已按租户隔离；
+  命中、资产、名单仍是单库共享表，托管多企业隔离需要继续给这些表加 `tenant_id`
+  并强制作用域（见 [PLATFORM](PLATFORM.md#八明确边界未实现--降级)）；
+* **不做云端水平扩展**：SQLite + 单进程是刻意选择，横向扩展需换 PostgreSQL 与任务队列；
+  配额锁目前是进程内锁，多实例需要数据库行锁或唯一约束兜底；
 * **不做浏览器插件**：当前以中转链接方式接入，避免维护多浏览器扩展；
 * **不做真实注册局全量数据**：新域监控是框架 + 可注入数据源，不是全量 `.com` 扫描器；
 * **不做第三方时间戳/公证**：证据清单可自校验，但不具备法律意义上的第三方存证。

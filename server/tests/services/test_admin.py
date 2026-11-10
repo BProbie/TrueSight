@@ -58,7 +58,7 @@ from app.services.admin import (
     PURPOSE_NAMES,
     AdminService,
 )
-from app.services.disposition import DispositionService
+from app.services.disposition import DispositionOutcome, DispositionService
 from app.services.evidence import EvidenceCollector, EvidenceStore
 from app.services.findings import FindingRecorder
 from app.services.lists import ListRepository
@@ -668,6 +668,87 @@ def test_update_list_entry_can_change_the_value(database: Database) -> None:
         admin.update_list_entry(other["id"], value="   ")
 
 
+def test_batch_list_entries_dedupe_and_skip_existing(database: Database) -> None:
+    admin = make_admin(database)
+
+    first = admin.add_list_entries_batch(
+        list_type=ListType.DICTIONARY,
+        kind=ListEntryKind.KEYWORD,
+        values=["Brand", "brand", "", "  ", "x" * 600, "Other"],
+    )
+
+    assert first == {"added": 2, "skipped": 0, "invalid": 3, "total": 2}
+    second = admin.add_list_entries_batch(
+        list_type=ListType.DICTIONARY,
+        kind=ListEntryKind.KEYWORD,
+        values=["brand", "other", "third"],
+    )
+    assert second["added"] == 1
+    assert second["skipped"] == 2
+    entries = admin.list_entries(list_type=ListType.DICTIONARY)
+    assert {item["value"] for item in entries} == {"brand", "other", "third"}
+    assert _audit_rows(database)[-1].action == "list.batch_create"
+
+
+def test_batch_delete_does_not_touch_protected_assets(database: Database) -> None:
+    admin = make_admin(database)
+    admin.add_asset(value="example.com")
+    entry = admin.add_list_entry(
+        list_type=ListType.DICTIONARY, kind=ListEntryKind.KEYWORD, value="brand"
+    )
+
+    result = admin.delete_list_entries_batch(ids=[entry["id"], -1, 9999])
+
+    assert result == {"deleted": 1, "missing": 1}
+    assert admin.list_entries(list_type=ListType.DICTIONARY) == []
+    assert admin.assets()[0]["value"] == "example.com"
+    assert _audit_rows(database)[-1].action == "list.batch_delete"
+
+
+def test_import_preview_does_not_write_until_confirmed(database: Database) -> None:
+    admin = make_admin(database)
+    content = b"Brand\nbrand\nOther"
+
+    preview = admin.import_list_entries(
+        filename="dict.txt",
+        content=content,
+        list_type=ListType.DICTIONARY,
+        kind=ListEntryKind.KEYWORD,
+        dry_run=True,
+    )
+
+    assert preview["dry_run"] is True
+    assert preview["total"] == 2
+    assert preview["added"] == 2
+    assert admin.list_entries(list_type=ListType.DICTIONARY) == []
+
+    applied = admin.import_list_entries(
+        filename="dict.txt",
+        content=content,
+        list_type=ListType.DICTIONARY,
+        kind=ListEntryKind.KEYWORD,
+    )
+
+    assert applied["dry_run"] is False
+    assert applied["added"] == 2
+    assert {item["value"] for item in admin.list_entries(list_type=ListType.DICTIONARY)} == {
+        "brand",
+        "other",
+    }
+    assert _audit_rows(database)[-1].action == "list.import"
+
+
+def test_import_rejects_unsupported_files(database: Database) -> None:
+    admin = make_admin(database)
+    with pytest.raises(InputError):
+        admin.import_list_entries(
+            filename="dict.exe",
+            content=b"brand",
+            list_type=ListType.DICTIONARY,
+            kind=ListEntryKind.KEYWORD,
+        )
+
+
 def test_asset_view_exposes_every_field(database: Database) -> None:
     admin = make_admin(database)
     admin.add_asset(value="example.com")
@@ -732,10 +813,10 @@ def test_settings_update_reschedules_a_running_scheduler(database: Database) -> 
     admin = make_admin(database, scheduler=scheduler)
     admin.set_feature("schedule_enabled", True)
 
-    payload = admin.update_settings({"schedule.forensics_minutes": 15})
+    payload = admin.update_settings({"schedule.forensics_seconds": 900})
 
     assert scheduler.rescheduled == 1
-    assert admin._settings.schedule.forensics_minutes == 15
+    assert admin._settings.schedule.forensics_seconds == 900
     note = next(item for item in payload if item["key"] == "schedule.note")
     assert "重建" in note["value"]
 
@@ -746,7 +827,7 @@ def test_settings_update_reports_new_interval_before_the_scheduler_starts(
     scheduler = StubScheduler()
     admin = make_admin(database, scheduler=scheduler)
 
-    payload = admin.update_settings({"schedule.forensics_minutes": 15})
+    payload = admin.update_settings({"schedule.forensics_seconds": 900})
 
     assert scheduler.rescheduled == 0
     note = next(item for item in payload if item["key"] == "schedule.note")
@@ -759,7 +840,7 @@ def test_settings_save_all_still_rebuilds_the_running_scheduler(database: Databa
     admin = make_admin(database, scheduler=scheduler)
     admin.set_feature("schedule_enabled", True)
 
-    payload = admin.update_settings({"schedule.enabled": True, "schedule.forensics_minutes": 15})
+    payload = admin.update_settings({"schedule.enabled": True, "schedule.forensics_seconds": 900})
 
     assert scheduler.rescheduled == 1
     note = next(item for item in payload if item["key"] == "schedule.note")
@@ -773,13 +854,13 @@ def test_reset_settings_restores_defaults_and_stops_the_scheduler(
     admin = make_admin(database, scheduler=scheduler)
     admin.add_asset(value="example.com")
     admin.set_feature("schedule_enabled", True)
-    admin.update_settings({"protection_level": 4, "schedule.forensics_minutes": 15})
+    admin.update_settings({"protection_level": 4, "schedule.forensics_seconds": 900})
 
     payload = admin.reset_settings(client_key="client-1")
 
     assert payload["reset"] == payload["total"] == len(admin.settings_view())
     assert admin._settings.protection_level == 2
-    assert admin._settings.schedule.forensics_minutes == 60
+    assert admin._settings.schedule.forensics_seconds == 3600
     assert admin._settings.schedule.enabled is False
     assert scheduler.shutdown_calls == 1
     assert "停止" in payload["scheduler_note"]
@@ -957,6 +1038,25 @@ def test_exclude_confirmed_findings_moves_all_back(database: Database) -> None:
     assert audit.detail["count"] == 2
 
 
+def test_exclude_confirmed_findings_skips_processed_records(database: Database) -> None:
+    """已确定处理的记录已经产生留痕，不能被批量排除悄悄撤回。"""
+    admin = make_admin(database)
+    processed = _add_finding(database, domain="done.example", status=FindingStatus.CONFIRMED)
+    pending = _add_finding(database, domain="todo.example", status=FindingStatus.CONFIRMED)
+    with database.session_scope() as session:
+        row = session.get(Finding, processed)
+        assert row is not None
+        row.processed_at = utcnow()
+        row.processing_state = "processed"
+
+    result = admin.exclude_confirmed_findings()
+
+    assert result["moved"] == 1
+    with database.session_scope() as session:
+        assert session.get(Finding, processed).status is FindingStatus.CONFIRMED
+        assert session.get(Finding, pending).status is FindingStatus.DISMISSED
+
+
 def test_review_finding_updates_status(database: Database) -> None:
     finding_id = _add_finding(database)
     admin = make_admin(database)
@@ -1006,6 +1106,102 @@ async def test_dispose_finding_uses_the_disposition_service(
 async def test_dispose_without_service_is_a_conflict(database: Database) -> None:
     with pytest.raises(ConflictError):
         await make_admin(database).dispose_finding(1)
+
+
+class StubDisposition:
+    """只记录调用的处置服务替身（不触碰网络与证据目录）。"""
+
+    def __init__(self, outcome: Any = None, error: Exception | None = None) -> None:
+        self.outcome = outcome
+        self.error = error
+        self.calls: list[dict[str, Any]] = []
+
+    async def process(self, finding_id: int, **kwargs: Any) -> Any:
+        self.calls.append({"finding_id": finding_id, **kwargs})
+        if self.error is not None:
+            raise self.error
+        return self.outcome
+
+
+async def test_process_confirmed_finding_marks_processed(database: Database) -> None:
+    finding_id = _add_finding(database, status=FindingStatus.CONFIRMED)
+    outcome = DispositionOutcome(
+        finding_id=finding_id,
+        skipped=("abuse",),
+        notes=("举报通道未启用，已跳过",),
+    )
+    stub = StubDisposition(outcome)
+    admin = make_admin(database, disposition=stub)
+
+    payload = await admin.process_finding(finding_id, actor="operator", client_key="c1")
+
+    assert payload["id"] == finding_id
+    assert payload["processing_state"] == "processed"
+    assert payload["processed_at"] is not None
+    assert payload["processed_by"] == "operator"
+    assert payload["processing"]["degraded"] is True
+    assert payload["already_processed"] is False
+    assert stub.calls[0]["submit_abuse"] is True
+    assert stub.calls[0]["confirm_abuse"] is False
+    with database.session_scope() as session:
+        row = session.get(Finding, finding_id)
+        assert row is not None
+        assert row.processing_state == "processed"
+        assert row.processed_at is not None
+        assert row.processed_by == "operator"
+        assert row.processing_trace["skipped"] == ["abuse"]
+    assert _audit_rows(database)[-1].action == "finding.process"
+
+
+async def test_process_rejects_non_confirmed_findings(database: Database) -> None:
+    finding_id = _add_finding(database)
+    admin = make_admin(database, disposition=StubDisposition(DispositionOutcome(1)))
+
+    with pytest.raises(InputError):
+        await admin.process_finding(finding_id)
+
+
+async def test_process_is_idempotent(database: Database) -> None:
+    finding_id = _add_finding(database, status=FindingStatus.CONFIRMED)
+    stub = StubDisposition(DispositionOutcome(finding_id=finding_id))
+    admin = make_admin(database, disposition=stub)
+
+    first = await admin.process_finding(finding_id)
+    second = await admin.process_finding(finding_id)
+
+    assert first["already_processed"] is False
+    assert second["already_processed"] is True
+    assert len(stub.calls) == 1
+
+
+async def test_process_without_disposition_is_a_conflict_and_leaves_state_untouched(
+    database: Database,
+) -> None:
+    finding_id = _add_finding(database, status=FindingStatus.CONFIRMED)
+
+    with pytest.raises(ConflictError):
+        await make_admin(database).process_finding(finding_id)
+
+    with database.session_scope() as session:
+        row = session.get(Finding, finding_id)
+        assert row is not None
+        assert row.processing_state in (None, "none")
+        assert row.processed_at is None
+
+
+async def test_process_failure_is_visible_and_retryable(database: Database) -> None:
+    finding_id = _add_finding(database, status=FindingStatus.CONFIRMED)
+    admin = make_admin(database, disposition=StubDisposition(error=RuntimeError("boom")))
+
+    with pytest.raises(RuntimeError):
+        await admin.process_finding(finding_id)
+
+    with database.session_scope() as session:
+        row = session.get(Finding, finding_id)
+        assert row is not None
+        assert row.processing_state == "failed"
+        assert row.processed_at is None
+        assert row.processing_trace["error_type"] == "RuntimeError"
 
 
 # ---------------------------------------------------------------------------
@@ -1248,7 +1444,7 @@ def test_updates_page_reports_environment(database: Database) -> None:
 
     payload = admin.updates()
 
-    assert payload["version"] == "1.0.0"
+    assert payload["version"] == "1.1.0"
     assert payload["stage"] == "stable"
     assert payload["mode"] == "local"
     assert payload["database"]["rows"]["findings"] == 1

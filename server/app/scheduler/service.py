@@ -36,11 +36,11 @@ logger = get_logger(__name__)
 
 #: 任务类型 → 配置里的间隔字段名。这里显式列出，避免「新增任务忘记排期」。
 JOB_INTERVALS: tuple[tuple[TaskKind, str], ...] = (
-    (TaskKind.TYPOSQUAT_SCAN, "typosquat_scan_minutes"),
-    (TaskKind.NEW_DOMAIN_WATCH, "new_domain_watch_minutes"),
-    (TaskKind.CONTENT_CHECK, "content_check_minutes"),
-    (TaskKind.FORENSICS, "forensics_minutes"),
-    (TaskKind.ABUSE_REPORT, "abuse_report_minutes"),
+    (TaskKind.TYPOSQUAT_SCAN, "typosquat_scan_seconds"),
+    (TaskKind.NEW_DOMAIN_WATCH, "new_domain_watch_seconds"),
+    (TaskKind.CONTENT_CHECK, "content_check_seconds"),
+    (TaskKind.FORENSICS, "forensics_seconds"),
+    (TaskKind.ABUSE_REPORT, "abuse_report_seconds"),
 )
 
 #: 迟到任务允许执行的最大宽限（秒）。
@@ -88,8 +88,8 @@ class SchedulerService:
             return False
 
         for kind, field in JOB_INTERVALS:
-            minutes = int(getattr(self._settings.schedule, field))
-            self._add_job(kind, minutes)
+            seconds = int(getattr(self._settings.schedule, field))
+            self._add_job(kind, seconds)
 
         self._scheduler.start()
         self._started = True
@@ -175,7 +175,7 @@ class SchedulerService:
             {
                 "id": kind.value,
                 "kind": kind.value,
-                "interval_minutes": int(getattr(self._settings.schedule, field)),
+                "interval_seconds": int(getattr(self._settings.schedule, field)),
                 "next_run_at": None,
                 "scheduled": False,
             }
@@ -184,19 +184,30 @@ class SchedulerService:
 
     # -- 内部 -------------------------------------------------------------
 
-    def _add_job(self, kind: TaskKind, minutes: int) -> None:
+    def misfire_grace_seconds(self, interval_seconds: int) -> int:
+        """迟到宽限：长间隔用固定上限，短间隔按间隔的一半收缩。
+
+        为什么不能对 10 秒任务沿用 300 秒：一次短暂停机后，宽限期内的补跑
+        可能落在几分钟后，既失去「秒级」意义，也会和后续轮次挤在一起。
+        下限 5 秒，避免宽限过小导致正常抖动都被判为错过。
+        """
+        return max(5, min(MISFIRE_GRACE_SECONDS, max(1, interval_seconds // 2)))
+
+    def _add_job(self, kind: TaskKind, seconds: int) -> None:
         async def job() -> None:
             await self._runner.run(kind, triggered_by="scheduler")
 
         self._scheduler.add_job(
             job,
-            trigger=IntervalTrigger(minutes=minutes),
+            trigger=IntervalTrigger(seconds=seconds),
             id=kind.value,
             name=kind.value,
             replace_existing=True,
             max_instances=1,
             coalesce=True,
-            misfire_grace_time=MISFIRE_GRACE_SECONDS,
+            misfire_grace_time=self.misfire_grace_seconds(seconds),
+            # 秒级任务最容易出现「所有租户同一秒开跑」；小抖动打散出口流量。
+            jitter=max(1, min(10, seconds // 10)),
         )
 
     def _registered_jobs(self) -> list[dict[str, Any]]:
@@ -206,13 +217,13 @@ class SchedulerService:
         jobs: list[dict[str, Any]] = []
         for job in getter():
             interval = getattr(getattr(job, "trigger", None), "interval", None)
-            minutes = round(interval.total_seconds() / 60) if interval is not None else None
+            seconds = round(interval.total_seconds()) if interval is not None else None
             next_run = getattr(job, "next_run_time", None)
             jobs.append(
                 {
                     "id": getattr(job, "id", ""),
                     "kind": getattr(job, "id", ""),
-                    "interval_minutes": minutes,
+                    "interval_seconds": seconds,
                     "next_run_at": next_run.isoformat() if next_run is not None else None,
                     "scheduled": True,
                 }

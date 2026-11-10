@@ -27,6 +27,12 @@
 | `upstream_unavailable` | 502 | 上游（站点 / 模型 / 情报源 / 举报通道）不可用 | 可重试；判定侧已按降级处理 |
 | `secret_unavailable` | 500 | 密钥不可用（主密钥变更或密文损坏） | 用原主密钥，或重新录入密钥 |
 | `storage_error` | 500 | 存储层故障 | 可重试；检查磁盘与数据库 |
+| `auth_failed` | 401 | 未登录或账号密码不正确 | 先登录；错误信息不区分用户是否存在 |
+| `account_locked` | 429 | 连续失败导致账号临时锁定 | 等待 `retry_after_seconds` 后再试 |
+| `csrf_invalid` | 403 | 写操作缺少/携带错误的 CSRF 令牌 | 用登录返回的 `csrf_token` 设置 `X-CSRF-Token` |
+| `forbidden` | 403 | 已登录但角色不足（或非平台租户访问 A 端） | 使用具备相应角色的账号 |
+| `tenant_suspended` | 403 | 所属租户被停用 | 联系服务方 |
+| `quota_exceeded` | 403 | 套餐配额已用完（如受保护资产达上限） | 升级套餐或联系服务方 |
 
 ---
 
@@ -201,6 +207,66 @@ curl -s "http://127.0.0.1:8000/api/v1/report?target=example-bank-login.top&forma
 
 返回 `{status, mode, protection_level, version}`。用于探活与编排层重启判断。
 
+### 10. 开放情报接口（API Key）
+
+供政企 / 监管机构拉取已确认或已处理的仿冒目标，**只读**，不暴露租户、举报人、
+证据路径或内部自增 id。请求头使用 `X-API-Key`（也兼容 `Authorization: Bearer`）。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/open/findings/confirmed` | 已确认仿冒；默认不含已处理，`include_processed=true` 可包含 |
+| GET | `/api/v1/open/findings/processed` | 已确定处理的记录 |
+
+参数：`limit`（1–200，默认 100）、`cursor`（上一页的 `next_cursor`）、
+`since`（ISO-8601，只看该时间之后发现的记录）。
+
+响应示例：
+
+```json
+{
+  "schema_version": "1.0",
+  "feed": "confirmed",
+  "generated_at": "2026-11-10T08:00:00Z",
+  "pagination": { "limit": 100, "next_cursor": "eyJzZWVuX2F0...", "has_more": true },
+  "items": [
+    {
+      "public_id": "f_3a7c1d9e5b2f4a6c8d0e1f2a",
+      "domain": "example-login.top",
+      "url": "https://example-login.top/login",
+      "brand_asset": "example-bank.com",
+      "status": "confirmed",
+      "risk_level": "high",
+      "score": 88,
+      "intent": "phishing",
+      "reason_codes": ["human_confirmed"],
+      "confirmed_at": "2026-11-10T07:30:00Z",
+      "first_seen_at": "2026-11-09T12:00:00Z",
+      "last_seen_at": "2026-11-10T07:00:00Z",
+      "processed": false,
+      "processed_at": null,
+      "actions": [],
+      "evidence_digest": "sha256:9f2c..."
+    }
+  ]
+}
+```
+
+安全约束：
+
+* 每个 Key 只授予 `intel.confirmed` / `intel.processed` 两个作用域之一或全部；
+* 每个 Key 独立限流（1–600 次/分钟），超限返回 `429 rate_limited`；
+* 每次调用写 `intel.fetch` 审计（客户端名、条数、是否带游标），不记录密钥；
+* 响应带 `ETag`，可用 `If-None-Match` 命中 **304** 做增量轮询；
+* `public_id` 由命中指纹派生，稳定且不可枚举；换主密钥不会改变。
+
+管理端（仅 `local` 模式）：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/admin/intel/clients` | 客户端列表（只回前缀，不回密钥） |
+| POST | `/api/v1/admin/intel/clients` | 创建；响应中的 `api_key` **只出现一次** |
+| DELETE | `/api/v1/admin/intel/clients/{id}?confirm=true` | 停用（软删除，密钥立即失效） |
+
 ---
 
 ## 二、管理后台接口（仅 `local` 模式）
@@ -208,7 +274,7 @@ curl -s "http://127.0.0.1:8000/api/v1/report?target=example-bank-login.top&forma
 所有写操作都会落一条审计（`audit_logs`，含动作、目标、操作者与**客户端标识哈希**）。
 `actor` 固定为 `local-admin`（单机部署下没有多用户体系，这是刻意的简化）。
 
-### 首页
+### 总览（页面菜单名称为「总览」，接口路径保持 `/home`）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -252,6 +318,9 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 | POST | `/api/v1/admin/lists` | 新增条目 |
 | PUT | `/api/v1/admin/lists/{id}` | 改值/启停/理由/过期时间（改值会做同类别唯一性校验） |
 | DELETE | `/api/v1/admin/lists/{id}` | 删除条目 |
+| POST | `/api/v1/admin/lists/batch` | `{list_type, kind?, values[], reason?, expires_at?}` 批量新增；同批与库内重复自动跳过，返回 `added/skipped/invalid/total` |
+| POST | `/api/v1/admin/lists/batch-delete?confirm=true` | `{ids[]}` 批量删除（只删名单条目，不影响受保护资产）；必须显式确认 |
+| POST | `/api/v1/admin/lists/import` | multipart 上传 `.txt/.csv/.json`（≤1MB、≤5000 条），`list_type`、`kind?`、`reason?`、`dry_run`；先预览再导入 |
 
 ### 设置
 
@@ -267,8 +336,10 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
   `goto.ticket_ttl_seconds`、`goto.human_verify_from_level`；
 * `service`：四个功能开关与 `schedule.enabled`；
 * `crawler`：`crawler.respect_robots`、`crawler.max_body_bytes`、`crawler.timeout_seconds`；
-* `schedule`：五个任务间隔、`schedule.task_timeout_seconds` 与三个单轮上限
-  （`max_probe_per_scan / max_findings_per_run / max_assessments_per_run`）；
+* `schedule`：五个任务间隔（**单位秒，10–604800**）、`schedule.task_timeout_seconds` 与三个单轮上限
+  （`max_probe_per_scan / max_findings_per_run / max_assessments_per_run`）。
+  旧版 `schedule.*_minutes` 覆盖值会在启动时自动 ×60 迁移为 `schedule.*_seconds`，
+  旧环境变量不再读取并会给出兼容性告警；
 * `abuse`：`rate_per_minute`、`burst`、`suspicious_delay_ms_min/max`；
 * `report`：`report.human_verify_ttl_seconds`（举报人机验证票据有效期，30–3600 秒）。
   与 `goto.ticket_ttl_seconds` 相互独立；每次签发时读取当前值，保存后立即生效。
@@ -291,16 +362,17 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/v1/admin/logs/{kind}` | `kind` ∈ `tasks / audit / abuse / submissions`；支持 `limit/offset` 分页与 `status/action/channel/keyword/days` 过滤；`total` 为过滤后总数 |
+| GET | `/api/v1/admin/logs/{kind}` | `kind` ∈ `tasks / audit / abuse / submissions`；支持 `limit/offset` 分页与 `status/action/channel/keyword/days` 过滤；举报投稿额外支持 `open_only=true`（只看 `received / auto_verified / pending_review`）并返回 `note` 补充说明；`total` 为过滤后总数 |
 | GET | `/api/v1/admin/logs/{kind}/export` | 导出日志：`format=csv｜json`（默认 csv）、`limit` ≤ 10000（默认 1000），并支持与查询相同的 `status/action/channel/keyword/days` 过滤。响应为附件下载 |
 | GET | `/api/v1/admin/findings` | 命中列表：`limit/offset/status/risk_level/source/accessible/keyword/days/sort_by/sort_order/ids/exclude_status`；`accessible` ∈ `true｜false`（`null` 表示未尝试抓取），`sort_by` ∈ `last_seen_at / first_seen_at / score / risk_level / domain`，`sort_order` ∈ `asc｜desc`（风险等级升序 = 低→高，降序 = 高→低）；`ids` 为逗号分隔的命中 id（展示单次任务成果）；`exclude_status=confirmed` 把已确认仿冒从主列表移出（「确认仿冒」视图改用 `status=confirmed`）；**不含报告正文**，`total` 为过滤后总数 |
 | GET | `/api/v1/admin/findings/export` | 导出命中记录：`format=csv｜json`、`limit` ≤ 10000，支持相同的筛选、排序与 `exclude_status` 参数 |
 | DELETE | `/api/v1/admin/findings?confirm=true` | 清空**待处理**命中记录（`new/pending_review/dismissed`）、其证据索引与证据文件；`confirmed/reported/resolved` 一律保留（不可恢复，必须显式确认；投稿与举报留痕保留但解除关联）。响应含 `deleted` 与 `kept_confirmed`（只统计确认仿冒；`reported/resolved` 同样保留但不计入该字段），便于界面说明「保留了多少条已确认」 |
-| POST | `/api/v1/admin/findings/exclude-confirmed?confirm=true` | 批量把全部「确认仿冒」退回命中列表（状态改为 `dismissed` 并重算脱敏投影），响应 `moved`。必须显式确认；写一条 `finding.review` 审计（`target=confirmed:all`） |
+| POST | `/api/v1/admin/findings/exclude-confirmed?confirm=true` | 批量把「确认仿冒」且**尚未确定处理**的记录退回命中列表（状态改为 `dismissed` 并重算脱敏投影），响应 `moved`。必须显式确认；写一条 `finding.review` 审计（`target=confirmed:all`）。已处理的记录不会被批量撤回 |
+| POST | `/api/v1/admin/findings/{id}/process?confirm=true` | 对已确认仿冒执行「确定处理」：生成研判报告 + 一条演练举报留痕（`dry_run`），并记录 `processed_at / processed_by / processing_state / processing_trace`。必须显式确认；重复调用幂等（`already_processed=true`）；未确认的命中返回 400 |
 | GET | `/api/v1/admin/findings/{id}` | 详情：`report_markdown`、评分因子、证据索引行 |
 | POST | `/api/v1/admin/findings/{id}/review` | `{decision: "confirmed"｜"dismissed", generate_abuse_trace?}` 人工审核。确认时默认同步生成一条举报留痕（演练通道，不对外发送）；响应额外包含 `disposition` 的 `degraded / skipped / notes` |
 | POST | `/api/v1/admin/findings/{id}/dispose` | `{collect_evidence?, create_report?, submit_abuse?, confirm_abuse?}` 重新处置（`confirm_abuse` 默认 `false`）；界面上的「处置」只做取证与报告 |
-| POST | `/api/v1/admin/submissions/{id}/review` | `{decision: "accepted"｜"rejected"}` 审核举报投稿。采纳且已关联命中时，该命中转为「已确认仿冒」并生成演练留痕；排除只更新投稿状态 |
+| POST | `/api/v1/admin/submissions/{id}/review` | `{decision: "accepted"｜"rejected"}` 审核举报投稿。采纳时一定产生一条「确认仿冒」：已关联命中则确认该命中；没有关联命中则按举报域名补建一条（`source=report`，不伪造证据），并生成演练留痕。排除只更新投稿状态 |
 | GET | `/api/v1/admin/abuse` | 举报留痕（默认是演练记录） |
 | POST | `/api/v1/admin/abuse/{id}/confirm` | 人工确认后改用真实通道补发 |
 
@@ -332,7 +404,88 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 
 ---
 
-## 三、前端与静态页面
+## 三、账号、订阅与 A 端平台（二期）
+
+### 账号与登录（`/api/v1/auth`）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/auth/status` | `auth_enabled / require_login / edition / setup_allowed / setup_required / registration_enabled / registration_requires_invite / verification_mode / authenticated / user` |
+| POST | `/api/v1/auth/setup` | 首次初始化：`{username, password, tenant_name?}`；只允许默认租户无账号时执行一次；企业构建默认禁用 |
+| POST | `/api/v1/auth/register` | 自助注册：`{username, password, email, email_code, phone, phone_code, slug?, name?, invite_code?}`；邮箱/手机号必填，在 B 端账号空间内唯一（与 A 端独立），验证码必填；组织名称/标识留空时自动派生 |
+| POST | `/api/v1/auth/verification` | 发送邮箱/手机验证码（注册、找回密码、修改联系方式共用）：`{channel: "email"\|"phone", target}`；返回 `mode / target_masked / expires_in / delivered`；60 秒内重复请求返回 429 |
+| POST | `/api/v1/auth/recover` | 忘记密码：`{username, channel, target, code, new_password, tenant?}`；`stub` 模式任意验证码通过，`strict` 校验哈希/有效期/次数 |
+| PATCH | `/api/v1/auth/profile` | 修改昵称/头像/组织名称，或修改邮箱/手机号（改联系方式时必须带 `email_code` / `phone_code`）；需登录 + CSRF；组织名称仅所有者可改 |
+| POST | `/api/v1/auth/login` | `{username, password, tenant?}`；`username` 可填用户名、邮箱或手机号；同名账号需带 `tenant`；成功后写 HttpOnly Cookie，返回 `user.csrf_token` |
+| POST | `/api/v1/auth/logout` | 撤销当前会话并清 Cookie（幂等） |
+| GET | `/api/v1/auth/me` | 当前主体（含租户、角色、CSRF 令牌） |
+| POST | `/api/v1/auth/password` | `{current_password, new_password}`；需登录 + CSRF；成功后其他设备下线 |
+| POST | `/api/v1/auth/account/delete` | `{password}`；需登录 + CSRF；校验密码后注销当前账号并撤销其全部会话、清除 Cookie；组织最后一名所有者需先转让所有权 |
+
+### 成员管理（`/api/v1/admin/users`）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/admin/users` | 当前租户成员列表（不含任何密码材料） |
+| POST | `/api/v1/admin/users` | 新增成员；只有所有者能创建管理员/所有者 |
+| PATCH | `/api/v1/admin/users/{id}` | 修改角色/状态/资料或重置密码（重置后强制改密并踢下线） |
+
+### 订阅与配额（`/api/v1/admin/subscription`）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/admin/subscription` | 当前权益、资产用量、套餐列表（含 `features.price_monthly` 月价与 `features.privileges` 特权清单）、可选时长、订阅历史 |
+| POST | `/api/v1/admin/subscription` | `{plan_code, duration_hours}`；同名套餐续费从原到期时间顺延，切换套餐立即替换 |
+| POST | `/api/v1/admin/subscription/cancel` | 取消当前未到期订阅 |
+
+新增受保护资产时若超出套餐配额，返回 `quota_exceeded`（403），`detail` 含
+`plan_code / limit / used`。
+
+### 公告（`/api/v1/admin/announcements`）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/v1/admin/announcements` | 当前已发布且已生效的公告（全体 + 本租户） |
+
+### A 端平台（`/root/api/v1/platform`，仅 internal 构建）
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/root/api/v1/platform/auth/status` | A 端是否可用、是否已登录、`registration_enabled / registration_requires_token / verification_mode` |
+| POST | `/root/api/v1/platform/auth/login` | `{username, password}`；`username` 可填用户名/邮箱/手机号；只接受平台租户成员；Cookie `Path=/root` |
+| POST | `/root/api/v1/platform/auth/register` | `{username, password, email, email_code, phone, phone_code, token?}`；默认开放，新账号固定为只读分析员；联系方式在 A 端账号空间内唯一（与 B 端独立）；配置令牌后必须携带 |
+| POST | `/root/api/v1/platform/auth/verification` | 发送平台账号邮箱/手机验证码（注册、找回、改联系方式共用）：`{channel, target}` |
+| POST | `/root/api/v1/platform/auth/recover` | `{username, channel, target, code, new_password}`；平台账号找回密码 |
+| PATCH | `/root/api/v1/platform/auth/profile` | 修改平台昵称/头像/组织名称，或修改邮箱/手机号（改联系方式时必须带验证码）；需平台 CSRF |
+| POST | `/root/api/v1/platform/auth/password` | 修改平台账号密码；需平台 CSRF |
+| POST | `/root/api/v1/platform/auth/logout` | 退出平台控制台 |
+| POST | `/root/api/v1/platform/auth/account/delete` | `{password}`；注销当前平台账号并撤销会话；平台租户最后一名所有者需先转让所有权 |
+| GET | `/root/api/v1/platform/auth/me` | 当前平台管理员 |
+| GET | `/root/api/v1/platform/overview` | 租户/成员/订阅/公告聚合数字与套餐分布 |
+| GET | `/root/api/v1/platform/tenants` | 租户列表（含权益与成员数） |
+| GET | `/root/api/v1/platform/tenants/{id}` | 租户详情（成员/订阅/覆盖/当前权益） |
+| POST | `/root/api/v1/platform/tenants` | 手工开通：`{slug, name, owner_username, owner_password}` |
+| PATCH | `/root/api/v1/platform/tenants/{id}` | 修改名称/状态/会话上限/默认套餐 |
+| POST | `/root/api/v1/platform/tenants/{id}/subscription` | `{plan_code, duration_hours}` |
+| POST | `/root/api/v1/platform/tenants/{id}/subscription/cancel` | 取消订阅 |
+| POST | `/root/api/v1/platform/tenants/{id}/overrides` | `{key:"quota.assets", value, effective_from?, expires_at?}` |
+| PATCH | `/root/api/v1/platform/tenants/{id}/users/{uid}` | 修改企业成员（角色/状态/资料/重置密码/会话上限） |
+| GET | `/root/api/v1/platform/plans` | 套餐列表（含内部套餐与当前生效权益） |
+| PATCH | `/root/api/v1/platform/plans/{code}` | `{quota_assets, effective_from?, features?, note?}`；追加权益版本；`features.price_monthly` 为非负整数（元/月），`features.privileges` 为字符串数组 |
+| GET | `/root/api/v1/platform/announcements` | 全部公告（含草稿与未来生效） |
+| POST | `/root/api/v1/platform/announcements` | 发布：`{title, body, kind, audience, tenant_id?, effective_from?, expires_at?, published}` |
+| PATCH | `/root/api/v1/platform/announcements/{id}` | 修改公告 |
+| DELETE | `/root/api/v1/platform/announcements/{id}` | 删除公告 |
+
+A 端写操作要求平台登录 + 平台 CSRF；其中公告发布对只读 `ANALYST` 开放
+（发布是日常工作），修改与删除仍要求 `OWNER`。时间参数接受带时区的 ISO 8601，
+服务端统一转为 UTC 存储。
+
+详见 [PLATFORM.md](PLATFORM.md)。
+
+---
+
+## 四、前端与静态页面
 
 | 路径 | 内容 |
 | --- | --- |
@@ -340,6 +493,7 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 | `/gate` | 拦截中间页（后端 302 会带 `?ticket=…` 到这里） |
 | `/report` | 举报页（`/api/v1/report` 不带参数时会 302 到这里） |
 | `/admin/` | 本地管理后台前端（仅 `local` 模式） |
+| `/root/` | 平台控制台前端（仅 `internal` 构建；business 产物不存在） |
 | `/docs` | OpenAPI 文档（仅 `TRUESIGHT_DEBUG=true`） |
 
 未构建前端时这些路径返回 404，**不影响任何接口**。

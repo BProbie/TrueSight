@@ -6,18 +6,29 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+import hmac
+from collections.abc import Callable
+from typing import Annotated, Any
 
 from fastapi import Depends, Request
 
 from app.context import AppContext
 from app.core.config import Settings
+from app.core.errors import (
+    AuthenticationError,
+    CsrfInvalidError,
+    FeatureDisabledError,
+    ForbiddenError,
+)
 from app.core.security import SecurityServices
 from app.core.site_config import SiteConfig
+from app.db.enums import UserRole
 from app.scheduler.service import SchedulerService
+from app.services.accounts import Principal
 from app.services.admin import AdminService
 from app.services.dashboard import DashboardService
 from app.services.goto import GotoService
+from app.services.intel import IntelPrincipal, IntelService
 from app.services.report import ReportService
 
 
@@ -85,6 +96,143 @@ def get_scheduler(context: ContextDep) -> SchedulerService:
 
 
 SchedulerServiceDep = Annotated[SchedulerService, Depends(get_scheduler)]
+
+
+def get_intel_service(context: ContextDep) -> IntelService:
+    return context.intel
+
+
+IntelServiceDep = Annotated[IntelService, Depends(get_intel_service)]
+
+
+# ---------------------------------------------------------------------------
+# 账号与权限
+# ---------------------------------------------------------------------------
+
+
+def get_optional_principal(request: Request, context: ContextDep) -> Principal | None:
+    """解析当前会话；未登录返回 ``None``（供状态接口使用）。
+
+    中间件已在受保护路径上解析过一次并写入 ``request.state``，这里优先复用，
+    避免一次请求查两次库。
+    """
+    cached = getattr(request.state, "principal", None)
+    if isinstance(cached, Principal):
+        return cached
+    token = request.cookies.get(context.settings.auth.cookie_name, "")
+    return context.accounts.resolve_session(token)
+
+
+OptionalPrincipalDep = Annotated[Principal | None, Depends(get_optional_principal)]
+
+
+def get_current_principal(request: Request, context: ContextDep) -> Principal:
+    """要求已登录；否则抛 401。"""
+    principal = get_optional_principal(request, context)
+    if principal is None:
+        raise AuthenticationError("请先登录后再访问。")
+    return principal
+
+
+PrincipalDep = Annotated[Principal, Depends(get_current_principal)]
+
+
+def require_role(minimum: UserRole) -> Callable[..., Principal]:
+    """生成「至少具备某角色」的依赖。"""
+
+    def dependency(principal: PrincipalDep) -> Principal:
+        if not principal.has_role(minimum):
+            raise ForbiddenError("当前账号没有执行该操作的权限")
+        return principal
+
+    return dependency
+
+
+AdminPrincipalDep = Annotated[Principal, Depends(require_role(UserRole.ADMIN))]
+OwnerPrincipalDep = Annotated[Principal, Depends(require_role(UserRole.OWNER))]
+
+
+def require_csrf(request: Request, principal: PrincipalDep, context: ContextDep) -> None:
+    """写操作的 CSRF 双提交校验（非 admin 前缀的接口显式依赖它）。"""
+    supplied = request.headers.get(context.settings.auth.csrf_header, "")
+    if not supplied or not hmac.compare_digest(supplied, principal.csrf_token):
+        raise CsrfInvalidError("CSRF 校验失败")
+
+
+CsrfDep = Annotated[None, Depends(require_csrf)]
+
+
+# ---------------------------------------------------------------------------
+# A 端（平台控制台）
+# ---------------------------------------------------------------------------
+
+
+def get_platform_service(context: ContextDep) -> Any:
+    """取平台服务；business 构建未装配时明确返回「功能未启用」。"""
+    if context.platform is None:
+        raise FeatureDisabledError("当前构建不包含平台控制台")
+    return context.platform
+
+
+PlatformServiceDep = Annotated[Any, Depends(get_platform_service)]
+
+
+def get_platform_principal(request: Request, context: ContextDep) -> Principal:
+    """解析 A 端会话：独立 Cookie + 必须是平台租户成员。"""
+    cached = getattr(request.state, "platform_principal", None)
+    if isinstance(cached, Principal):
+        return cached
+    token = request.cookies.get(context.settings.platform.cookie_name, "")
+    principal = context.accounts.resolve_session(token)
+    if principal is None:
+        raise AuthenticationError("请先登录平台控制台。")
+    if principal.tenant_slug != context.settings.platform.tenant_slug:
+        raise ForbiddenError("没有访问平台接口的权限")
+    return principal
+
+
+PlatformPrincipalDep = Annotated[Principal, Depends(get_platform_principal)]
+
+
+def require_platform_owner(principal: PlatformPrincipalDep) -> Principal:
+    if not principal.has_role(UserRole.OWNER):
+        raise ForbiddenError("平台写操作需要所有者权限")
+    return principal
+
+
+PlatformOwnerDep = Annotated[Principal, Depends(require_platform_owner)]
+
+
+def require_platform_csrf(
+    request: Request, principal: PlatformPrincipalDep, context: ContextDep
+) -> None:
+    """A 端写操作的 CSRF 校验（``/auth`` 前缀由中间件跳过，需显式依赖）。"""
+    supplied = request.headers.get(context.settings.auth.csrf_header, "")
+    if not supplied or not hmac.compare_digest(supplied, principal.csrf_token):
+        raise CsrfInvalidError("CSRF 校验失败")
+
+
+PlatformCsrfDep = Annotated[None, Depends(require_platform_csrf)]
+
+
+def _raw_api_key(request: Request) -> str:
+    """兼容 ``X-API-Key`` 与 ``Authorization: Bearer`` 两种传法。"""
+    header = (request.headers.get("x-api-key") or "").strip()
+    if header:
+        return header
+    authorization = (request.headers.get("authorization") or "").strip()
+    if authorization.lower().startswith("bearer "):
+        return authorization[7:].strip()
+    return ""
+
+
+def require_intel_scope(scope: str) -> Any:
+    """生成一个按作用域鉴权的依赖（每个 feed 一个 scope）。"""
+
+    def dependency(context: ContextDep, request: Request) -> IntelPrincipal:
+        return context.intel.authenticate(_raw_api_key(request), scope)
+
+    return dependency
 
 
 def _client_host(request: Request, context: AppContext) -> str:

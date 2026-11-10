@@ -66,6 +66,23 @@ export function formatBytes(value: number): string {
 }
 
 /**
+ * 秒数 → 人类可读间隔（例如 3600 → 1 小时）。
+ *
+ * 周期任务已改为秒级，原始数字可能是 43200 这种不易读的值；
+ * 表格里保留秒数、旁边给出人类可读版本，排查与阅读都不牺牲。
+ */
+export function formatIntervalSeconds(value: number | null | undefined): string {
+  if (!value || value <= 0) return '—';
+  if (value < 60) return `${value} 秒`;
+  const minutes = value / 60;
+  if (minutes < 60) return `${Number.isInteger(minutes) ? minutes : minutes.toFixed(1)} 分钟`;
+  const hours = minutes / 60;
+  if (hours < 24) return `${Number.isInteger(hours) ? hours : hours.toFixed(1)} 小时`;
+  const days = hours / 24;
+  return `${Number.isInteger(days) ? days : days.toFixed(1)} 天`;
+}
+
+/**
  * 后端时间统一是「无时区的 UTC」（例如 `2026-10-20T12:00:00Z`）。
  * 这里显式解析为本地时间展示，绝不做「猜时区」的处理。
  */

@@ -36,6 +36,14 @@ class ErrorCode(enum.StrEnum):
     RATE_LIMITED = "rate_limited"
     TICKET_INVALID = "ticket_invalid"
     HUMAN_VERIFY_REQUIRED = "human_verify_required"
+    INVALID_API_KEY = "invalid_api_key"
+    INSUFFICIENT_SCOPE = "insufficient_scope"
+    AUTH_FAILED = "auth_failed"
+    ACCOUNT_LOCKED = "account_locked"
+    FORBIDDEN = "forbidden"
+    CSRF_INVALID = "csrf_invalid"
+    TENANT_SUSPENDED = "tenant_suspended"
+    QUOTA_EXCEEDED = "quota_exceeded"
     SECRET_UNAVAILABLE = "secret_unavailable"
     UPSTREAM_UNAVAILABLE = "upstream_unavailable"
     UPSTREAM_REJECTED = "upstream_rejected"
@@ -183,12 +191,77 @@ class HumanVerifyRequiredError(SecurityError):
     public_message = "需要完成人工验证后继续。"
 
 
+class ApiKeyInvalidError(SecurityError):
+    """对外 API Key 缺失、未知或已停用。"""
+
+    code = ErrorCode.INVALID_API_KEY
+    http_status = 401
+    public_message = "API Key 无效或已停用。"
+
+
+class ScopeDeniedError(SecurityError):
+    """API Key 有效，但没有该接口所需的作用域。"""
+
+    code = ErrorCode.INSUFFICIENT_SCOPE
+    http_status = 403
+    public_message = "该 API Key 没有访问此接口的权限。"
+
+
 class SecretUnavailableError(SecurityError):
     """密钥缺失或无法解密。"""
 
     code = ErrorCode.SECRET_UNAVAILABLE
     http_status = 500
     public_message = "服务密钥不可用，请检查本地配置。"
+
+
+class AuthenticationError(SecurityError):
+    """账号或密码不正确（不区分「用户不存在」与「密码错误」）。"""
+
+    code = ErrorCode.AUTH_FAILED
+    http_status = 401
+    public_message = "账号或密码不正确。"
+
+
+class AccountLockedError(SecurityError):
+    """连续失败次数过多，账号被临时锁定。"""
+
+    code = ErrorCode.ACCOUNT_LOCKED
+    http_status = 429
+    retryable = True
+    public_message = "尝试次数过多，账号已临时锁定，请稍后再试。"
+
+
+class ForbiddenError(SecurityError):
+    """已认证，但当前角色没有该操作的权限。"""
+
+    code = ErrorCode.FORBIDDEN
+    http_status = 403
+    public_message = "当前账号没有执行该操作的权限。"
+
+
+class CsrfInvalidError(SecurityError):
+    """写操作缺少或携带了错误的 CSRF 令牌。"""
+
+    code = ErrorCode.CSRF_INVALID
+    http_status = 403
+    public_message = "请求校验失败，请刷新页面后重试。"
+
+
+class TenantSuspendedError(SecurityError):
+    """租户被停用（例如欠费或违规），所有成员都无法继续使用。"""
+
+    code = ErrorCode.TENANT_SUSPENDED
+    http_status = 403
+    public_message = "所属组织已停用，请联系服务方。"
+
+
+class QuotaExceededError(SecurityError):
+    """资源配额已用完（例如受保护资产数量达到套餐上限）。"""
+
+    code = ErrorCode.QUOTA_EXCEEDED
+    http_status = 403
+    public_message = "当前套餐的配额已用完，请升级套餐或联系服务方。"
 
 
 # ---------------------------------------------------------------------------

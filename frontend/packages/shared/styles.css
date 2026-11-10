@@ -198,8 +198,9 @@ a {
 .admin-shell {
   display: grid;
   grid-template-columns: var(--sidebar-width, 244px) minmax(0, 1fr);
-  max-width: 1560px;
-  margin: 0 auto;
+  /* 与 /root 一样贴左铺满：侧栏不随宽屏居中，菜单始终靠近窗口左侧。 */
+  max-width: none;
+  margin: 0;
   min-height: 100vh;
 }
 
@@ -208,25 +209,33 @@ a {
   top: 0;
   align-self: start;
   height: 100vh;
-  padding: var(--space-5) var(--space-4);
+  /* 与 /root 平台控制台共用同一套侧栏尺度：20/16 内边距 + 16 间距。 */
+  padding: 20px 16px;
   border-right: 1px solid var(--panel-border);
-  background: var(--sidebar-bg);
-  backdrop-filter: blur(10px);
+  background: var(--panel-soft);
   display: flex;
   flex-direction: column;
-  gap: var(--space-5);
+  gap: 16px;
   overflow-y: auto;
 }
 
 .admin-main {
-  padding: var(--space-6) var(--space-6) 80px;
+  /* 与 /root 的 .platform-main 对齐，避免两个后台切换时主区跳动。 */
+  padding: 26px 30px 48px;
   min-width: 0;
+}
+
+/* 侧栏：Logo → 灰色分隔线 → 用户条/菜单，三个前端共用。 */
+.sidebar-divider {
+  height: 1px;
+  margin: -6px 0;
+  background: var(--panel-border);
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: var(--space-3);
+  gap: 10px;
   width: 100%;
   text-align: left;
   font: inherit;
@@ -292,20 +301,20 @@ a {
 
 .brand h1 {
   margin: 0;
-  font-size: 16px;
-  letter-spacing: 0.2px;
+  font-size: 1rem;
+  letter-spacing: 0.01em;
 }
 
 .brand p {
   margin: 2px 0 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 0.72rem;
 }
 
 .side-nav {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1);
+  gap: 6px;
 }
 
 .nav-item {
@@ -316,11 +325,11 @@ a {
   text-align: left;
   background: transparent;
   border: 1px solid transparent;
-  color: var(--muted);
-  padding: 9px 12px;
-  border-radius: var(--radius-sm);
+  color: var(--text);
+  padding: 10px 12px;
+  border-radius: 10px;
   cursor: pointer;
-  font-size: 13px;
+  font-size: 0.9rem;
 }
 
 .nav-item:hover {
@@ -328,19 +337,11 @@ a {
   color: var(--text);
 }
 
+/* 与 /root 一致：选中项用实心面板 + 强调色描边，而不是整块强调色底。 */
 .nav-item.active {
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
+  background: var(--panel);
+  border-color: var(--accent);
   color: var(--accent);
-  font-weight: 600;
-}
-
-.nav-index {
-  width: 18px;
-  flex: 0 0 auto;
-  font-size: 11px;
-  opacity: 0.55;
-  font-variant-numeric: tabular-nums;
 }
 
 /* 菜单与页脚之间的装饰气泡：随主题（含随机主题）的强调色变化。
@@ -424,41 +425,43 @@ a {
 
 .sidebar-foot {
   margin-top: auto;
-  border-top: 1px solid var(--panel-border);
-  padding-top: var(--space-4);
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: 10px;
+  font-size: 0.78rem;
+  color: var(--muted);
 }
 
 .sidebar-foot .meta {
   margin: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: inherit;
   line-height: 1.5;
 }
 
+/* 顶栏字号与留白与 /root 的 .platform-head 保持一致。 */
 .topbar {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   justify-content: space-between;
-  gap: var(--space-4);
-  margin-bottom: var(--space-5);
+  gap: var(--space-3);
+  min-height: 44px;
+  margin-bottom: 18px;
   flex-wrap: wrap;
 }
 
 .topbar .eyebrow {
   margin: 0 0 var(--space-1);
   color: var(--muted);
-  font-size: 11px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  font-size: 0.75rem;
+  letter-spacing: 0.08em;
+  text-transform: none;
 }
 
 .topbar h2 {
   margin: 0;
-  font-size: 24px;
-  letter-spacing: -0.01em;
+  font-size: 1.45rem;
+  letter-spacing: normal;
 }
 
 /* -- 面板与标题 --------------------------------------------------------- */
@@ -629,6 +632,16 @@ textarea:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-focus);
+}
+
+/* 勾选框/单选框不参与 100% 宽度拉伸，否则会与文字错位（/root 公告的「立即发布」）。 */
+input[type='checkbox'],
+input[type='radio'] {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  flex: 0 0 auto;
+  accent-color: var(--accent);
 }
 
 label {
@@ -1722,7 +1735,7 @@ textarea:focus-visible {
 .sidebar-resizer {
   position: absolute;
   top: 0;
-  right: 0;
+  right: -3px;
   width: 7px;
   height: 100%;
   cursor: var(--resize-cursor);
@@ -1750,6 +1763,10 @@ textarea:focus-visible {
 .sidebar-resizer:focus-visible::after {
   opacity: 1;
   background: var(--accent);
+}
+
+.sidebar-resizer:focus-visible {
+  outline: none;
 }
 
 body.resizing {
@@ -1875,6 +1892,14 @@ table.findings-table td {
   overflow-wrap: anywhere;
 }
 
+/* 展开行的高亮边框需要圆角。浏览器在 border-collapse: collapse 下会忽略
+ * 单元格的 border-radius，所以这类「可展开表格」单独改成 separate + 0 间距：
+ * 视觉上仍是相邻的 1px 分隔线，但四角可以真正圆起来。 */
+table.expandable-table {
+  border-collapse: separate;
+  border-spacing: 0;
+}
+
 /* 展开后的「条目 + 详情」用同一个强调色边框框在一起，
  * 与上下其他条目拉开层次；否则多行信息连成一片，肉眼很难判断
  * 哪一段详情属于哪一条命中。 */
@@ -1884,14 +1909,24 @@ tr.row-expanded > td {
   border-bottom: none;
 }
 
-tr.row-expanded > td:first-child,
-tr.detail-row > td:first-child {
+tr.row-expanded > td:first-child {
   border-left: 2px solid var(--accent);
+  border-top-left-radius: 10px;
 }
 
-tr.row-expanded > td:last-child,
+tr.row-expanded > td:last-child {
+  border-right: 2px solid var(--accent);
+  border-top-right-radius: 10px;
+}
+
+tr.detail-row > td:first-child {
+  border-left: 2px solid var(--accent);
+  border-bottom-left-radius: 10px;
+}
+
 tr.detail-row > td:last-child {
   border-right: 2px solid var(--accent);
+  border-bottom-right-radius: 10px;
 }
 
 tr.detail-row > td {
@@ -1900,14 +1935,31 @@ tr.detail-row > td {
   border-bottom: 2px solid var(--accent);
 }
 
+/* 已排除的条目仍保留在列表中（便于回溯），但明显弱化，避免和待处理项抢注意力。 */
+tr.row-dismissed > td {
+  opacity: 0.56;
+}
+
+tr.row-dismissed:hover > td {
+  opacity: 0.8;
+}
+
 .inline-detail {
-  margin: 0 12px;
+  margin: 0 12px 10px;
   padding: var(--space-3) var(--space-4);
   border: 1px solid var(--panel-border);
-  border-top: none;
-  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  border-radius: var(--radius);
   background: var(--disclosure-bg);
   animation: detail-reveal 160ms ease-out;
+}
+
+/* 模型分工：一行一个分工，下拉建议 + 允许手输自定义模型名。 */
+.purpose-row {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: var(--space-2);
+  align-items: center;
+  margin-top: var(--space-2);
 }
 
 @keyframes detail-reveal {
@@ -2079,10 +2131,6 @@ a.button-link:hover {
   .nav-item {
     white-space: nowrap;
     padding: 7px 10px;
-  }
-
-  .nav-index {
-    display: none;
   }
 
   .sidebar-foot {

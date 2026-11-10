@@ -1,8 +1,8 @@
 {
   "name": "truesight-frontend",
   "private": true,
-  "version": "1.0.0",
-  "description": "TrueSight / 明鉴 - 前端双应用（公网 web-client 与本地 admin-console）",
+  "version": "1.1.0",
+  "description": "TrueSight / 明鉴 - 前端三应用（公网 web-client、企业 admin-console 与平台 root-console）",
   "workspaces": [
     "apps/*",
     "packages/*"
@@ -10,8 +10,12 @@
   "scripts": {
     "dev:web": "npm run dev -w @truesight/web-client",
     "dev:admin": "npm run dev -w @truesight/admin-console",
-    "build": "npm run build -w @truesight/web-client && npm run build -w @truesight/admin-console",
+    "dev:root": "npm run dev -w @truesight/root-console",
+    "build": "npm run build -w @truesight/web-client && npm run build -w @truesight/admin-console && npm run build -w @truesight/root-console",
     "build:web": "npm run build -w @truesight/web-client",
-    "build:admin": "npm run build -w @truesight/admin-console"
+    "build:admin": "npm run build -w @truesight/admin-console",
+    "build:root": "npm run build -w @truesight/root-console",
+    "build:business": "npm run build -w @truesight/web-client && npm run build -w @truesight/admin-console",
+    "build:internal": "npm run build -w @truesight/web-client && npm run build -w @truesight/admin-console && npm run build -w @truesight/root-console"
   }
 }

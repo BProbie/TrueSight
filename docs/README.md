@@ -8,6 +8,7 @@
 | 双击就跑起来 | [launch.bat](../launch.bat)（Windows）/ [launch.sh](../launch.sh)（Linux·macOS） | 1 分钟 |
 | 5 分钟把它跑起来 | [README 快速开始](../README.md) | 5 分钟 |
 | **按界面逐页学会日常使用** | [USAGE.md](USAGE.md) | 20 分钟 |
+| **账号登录、套餐订阅、A 端平台与构建隔离** | [PLATFORM.md](PLATFORM.md) | 20 分钟 |
 | 看懂它整体怎么运作 | [ARCHITECTURE.md](ARCHITECTURE.md) | 15 分钟 |
 | 搞清检测能力与评分怎么定 | [DETECTION.md](DETECTION.md) | 20 分钟 |
 | **知道现在有什么、哪些没做、边界在哪** | [STATUS.md](STATUS.md) | 10 分钟 |

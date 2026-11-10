@@ -20,13 +20,16 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.api.local import (
+    announcements,
     home,
+    intel,
     lists,
     logs,
     models,
     services,
     settings,
     storage,
+    subscription,
     updates,
 )
 
@@ -38,6 +41,9 @@ PAGE_ROUTERS: tuple[APIRouter, ...] = (
     lists.router,
     settings.router,
     logs.router,
+    intel.router,
+    subscription.router,
+    announcements.router,
     storage.router,
     updates.router,
 )
