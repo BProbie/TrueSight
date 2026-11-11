@@ -54,6 +54,9 @@ def test_defaults() -> None:
     assert settings.crawler.respect_robots is True
     assert settings.ssrf.block_private_networks is True
     assert settings.llm.bootstrap is None
+    assert settings.auth.allow_registration is True
+    assert settings.platform.bootstrap_password is not None
+    assert settings.platform.bootstrap_password.get_secret_value() == "123456"
 
 
 def test_protection_level_accepts_full_range() -> None:
@@ -247,7 +250,9 @@ def test_security_warnings_flag_placeholder_secret() -> None:
     assert "placeholder" in secret_warning
     assert (
         make_settings(
-            secret_key="a-real-key", auth={"verification_mode": "strict"}
+            secret_key="a-real-key",
+            edition="business",
+            auth={"verification_mode": "strict"},
         ).security_warnings()
         == []
     )
@@ -259,9 +264,17 @@ def test_security_warnings_flag_stub_verification() -> None:
     assert "stub" in joined and "任意验证码" in joined
 
 
+def test_security_warnings_flag_default_platform_password() -> None:
+    warnings = make_settings(
+        secret_key="a-real-key", auth={"verification_mode": "strict"}
+    ).security_warnings()
+    assert any("123456" in warning for warning in warnings)
+
+
 def test_security_warnings_for_unsafe_public_mode() -> None:
     settings = make_settings(
         mode="public",
+        edition="business",
         debug=True,
         secret_key=PLACEHOLDER_SECRET,
         ssrf={
@@ -281,6 +294,7 @@ def test_security_warnings_for_unsafe_public_mode() -> None:
 def test_public_mode_without_warnings_when_hardened() -> None:
     settings = make_settings(
         mode="public",
+        edition="business",
         debug=False,
         secret_key="a-real-key",
         auth={"verification_mode": "strict"},

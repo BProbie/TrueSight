@@ -209,6 +209,7 @@ Write-Host ""
 Write-Host "  公网侧页面：http://127.0.0.1:$Port/" -ForegroundColor Green
 if ($Mode -eq "local") {
     Write-Host "  管理后台：  http://127.0.0.1:$Port/admin/" -ForegroundColor Green
+    Write-Host "  平台控制台：http://127.0.0.1:$Port/root/" -ForegroundColor Green
 } else {
     Write-Host "  公网模式：无管理后台（只提供脱敏数据与举报受理）" -ForegroundColor DarkGray
 }

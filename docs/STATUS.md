@@ -1,6 +1,6 @@
 # 项目现状、能力边界与改进清单
 
-> 快照时间：2026-11-10 · 版本 `1.1.0` · 后端 **1321 项测试**全绿。
+> 快照时间：2026-11-11 · 版本 `1.1.1` · 后端 **1349 项测试**全绿。
 > 这篇文档回答三个问题：**现在有什么、哪些只是条件可用、哪些明确没做**。
 
 ## 一、一句话现状
@@ -22,17 +22,18 @@ TrueSight 已经是一条可运行、可解释、可降级的本地流水线：
 | 评分 | 分层加权 + 策略下限 + 风险等级/意图 | `engine/scoring/` | 权重是标定值，需真实样本持续校准 |
 | AI | 可疑灰区复核（35–59 分，最多 +20，只升不降）；报告生成 | `engine/judgement.py`、`engine/reporting/` | 未配置模型时明确降级，不伪造结论 |
 | 命中 | 可注册域去重、状态机、审核、任务成果 | `services/findings.py`、`services/admin.py` | 单机 SQLite；检测数据仍是共享表，未做多企业隔离 |
-| 账号 | 租户/成员、scrypt 密码、会话、单设备、锁定、CSRF、邮箱/手机号登录、注册双验证码、联系方式修改验证、注销账号 | `services/accounts.py`、`services/verification.py`、`api/local/auth.py` | 企业构建强制登录；默认 `stub` 演示模式，未接真实邮件/短信 |
-| 订阅 | 免费/VIP/SVIP、月价与特权清单、权益版本按生效时间、租户覆盖、资产配额 | `services/plans.py`、`api/local/subscription.py` | 未接支付；配额锁为单进程 |
-| A 端 | `/root` 平台总览（含套餐/租户/成员分布环形图）、租户/成员/权益/公告管理；分析员可发布公告 | `services/platform.py`、`api/platform/root.py` | 仅 `internal` 构建；平台账号独立租户 |
+| 账号 | 租户/成员、scrypt 密码、会话、单设备、锁定、CSRF、邮箱/手机号登录、注册双验证码、联系方式修改验证、注销账号 | `services/accounts.py`、`services/verification.py`、`api/local/auth.py` | 企业构建强制登录；真实邮件/短信发送渠道仍需部署方接入 |
+| 订阅 | 免费/VIP/SVIP（¥99 / ¥199）、月价与特权清单、权益版本按生效时间、租户覆盖、资产配额、升级按剩余月数抵扣 | `services/plans.py`、`api/local/subscription.py` | 未接支付；正式服务下 B 端自助开通/降级关闭，由 A 端手工开通 |
+| 服务形态 | A 端「设置」切换测试模式与正式服务；默认值/当前值分离、持久化、重启恢复 | `services/test_mode.py`、`api/platform/root.py`、`frontend/apps/root-console` | 单进程内存缓存；多实例需额外广播机制 |
+| A 端 | `/root` 平台总览（含套餐/租户/成员分布环形图）、租户/成员/权益/公告管理；平台账号统一拥有完整权限 | `services/platform.py`、`api/platform/root.py` | 仅 `internal` 构建；平台账号独立租户 |
 | 公告 | 全体/指定租户、草稿、预约生效 | `services/announcements.py`、`api/local/announcements.py` | 只在 B 端管理后台展示，无邮件/短信 |
 | 证据 | SHA-256、清单、自校验、证据索引与下载 | `engine/forensics/`、`services/evidence.py` | 本地文件；没有第三方时间戳/公证 |
 | 处置 | 确认仿冒、排除、批量退回确认记录、取证与报告、举报留痕 | `services/disposition.py`、`services/abuse.py`、`services/admin.py` | 默认 `dry_run`，不自动对外发送 |
 | 举报 | 人工举报受理、初筛、审核、关联命中 | `services/report.py` | 受保护资产/白名单直接拒绝 |
 | 调度 | 5 类任务（形近扫描/新域监控/重扫/取证/留痕） | `scheduler/` | **默认关闭**；需管理员开启 |
 | 看板 | 脱敏投影、聚合统计、趋势、自动回填 | `services/dashboard.py`、`services/findings.py` | 公网只看投影，不含原始证据 |
-| 管理后台 | 总览 / 公告 / 名单 / 模型 / 服务 / 日志 / 设置 / 订阅 / 存储 / 检查，以及头像入口「我的」 | `frontend/apps/admin-console` | 只在 `local` 模式挂载；含注册/找回/公告横幅 |
-| A 端前端 | 平台总览（含分布环形图）/ 租户 / 套餐 / 公告 / 我的 | `frontend/apps/root-console` | 只在 `internal` 构建打包 |
+| 管理后台 | 总览 / 公告 / 名单 / 模型 / 服务 / 日志 / 设置 / 订阅 / 存储 / 检查，以及头像入口「我的」 | `frontend/apps/admin-console` | 只在 `local` 模式挂载；登录/注册/找回/初始化共用一张卡片 |
+| A 端前端 | 平台总览（含分布环形图）/ 租户 / 套餐 / 公告 / 设置 / 我的 | `frontend/apps/root-console` | 只在 `internal` 构建打包 |
 | 公网前端 | 仿冒态势 / 提交举报 / 拦截提示；侧栏可拉伸 | `frontend/apps/web-client` | 无管理接口 |
 | 站点配置 | 根目录 `truesight.config.json`：Logo/Favicon、端口、公网、Host、默认窗口 | `app/core/site_config.py` | 修改后需重启 |
 | 分发 | Windows `TrueSight.exe`；Linux `TrueSight` ELF | `scripts/build-exe.ps1`、`build-elf.sh` | 不能跨平台交叉编译 |

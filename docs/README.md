@@ -10,6 +10,7 @@
 | **按界面逐页学会日常使用** | [USAGE.md](USAGE.md) | 20 分钟 |
 | **账号登录、套餐订阅、A 端平台与构建隔离** | [PLATFORM.md](PLATFORM.md) | 20 分钟 |
 | 看懂它整体怎么运作 | [ARCHITECTURE.md](ARCHITECTURE.md) | 15 分钟 |
+| **深入代码：关键设计、实现细节与踩坑** | [IMPLEMENTATION.md](IMPLEMENTATION.md) | 30 分钟 |
 | 搞清检测能力与评分怎么定 | [DETECTION.md](DETECTION.md) | 20 分钟 |
 | **知道现在有什么、哪些没做、边界在哪** | [STATUS.md](STATUS.md) | 10 分钟 |
 | **看懂算法公式与标定逻辑** | [ALGORITHMS.md](ALGORITHMS.md) | 20 分钟 |

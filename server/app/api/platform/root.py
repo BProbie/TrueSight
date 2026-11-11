@@ -48,6 +48,7 @@ from app.schemas.platform import (
     TenantOverrideRequest,
     TenantSubscriptionRequest,
     TenantUpdateRequest,
+    TestModeUpdateRequest,
 )
 from app.services.accounts import LoginResult
 from app.services.verification import normalize_target, parse_channel
@@ -114,7 +115,8 @@ async def platform_status(context: ContextDep, request: Request) -> dict[str, An
             context.settings.platform.registration_token
             and context.settings.platform.registration_token.get_secret_value()
         ),
-        "verification_mode": context.settings.auth.verification_mode,
+        "verification_mode": context.accounts.verification.mode,
+        "test_mode": context.test_mode.state().as_dict(),
         "user": principal.as_dict() if principal is not None else None,
     }
 
@@ -151,7 +153,7 @@ async def platform_register(
     request: Request,
     context: ContextDep,
 ) -> dict[str, Any]:
-    """A 端注册默认只产生只读账号；配置了令牌时额外要求令牌匹配。"""
+    """A 端注册默认创建具有完整权限的所有者；配置了令牌时额外要求令牌匹配。"""
     config = context.settings.platform
     if not config.allow_registration:
         raise FeatureDisabledError("A 端未开放自助注册")
@@ -180,7 +182,7 @@ async def platform_register(
         tenant_id=int(tenant["id"]),
         username=payload.username,
         password=payload.password,
-        role=UserRole.ANALYST,
+        role=UserRole.OWNER,
         display_name=payload.username,
         email=normalized_email,
         phone=normalized_phone,
@@ -409,6 +411,45 @@ async def update_tenant_user(
         max_sessions=payload.max_sessions,
         actor=principal.username,
     )
+
+
+# ---------------------------------------------------------------------------
+# 服务形态（测试 / 正式）
+# ---------------------------------------------------------------------------
+
+
+@router.get(f"{BASE}/settings/test-mode", summary="测试模式设置")
+async def get_test_mode(context: ContextDep, _principal: PlatformPrincipalDep) -> dict[str, Any]:
+    """当前服务形态、默认值与实际生效的验证码模式。"""
+    state = context.test_mode.state()
+    return {
+        **state.as_dict(),
+        "verification_mode": context.accounts.verification.mode,
+        "verification_configured": context.settings.auth.verification_mode,
+    }
+
+
+@router.patch(f"{BASE}/settings/test-mode", summary="切换测试模式")
+async def update_test_mode(
+    payload: TestModeUpdateRequest,
+    context: ContextDep,
+    principal: PlatformOwnerDep,
+    _csrf: PlatformCsrfDep,
+) -> dict[str, Any]:
+    """切换「默认开启测试模式」或「开启测试模式」。
+
+    两个字段都至少提供一个；只改默认值不会覆盖已经显式设置的当前模式。
+    """
+    state = context.test_mode.update(
+        enabled=payload.enabled,
+        default_enabled=payload.default_enabled,
+        actor=principal.username,
+    )
+    return {
+        **state.as_dict(),
+        "verification_mode": context.accounts.verification.mode,
+        "verification_configured": context.settings.auth.verification_mode,
+    }
 
 
 # ---------------------------------------------------------------------------

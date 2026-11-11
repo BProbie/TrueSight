@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -58,15 +59,15 @@ INTERNAL_PLAN_CODE = "internal"
 #: 不限配额。
 UNLIMITED_QUOTA = -1
 
-#: 方案允许的订阅时长（小时）：1 小时、1/3/7/30/90/360 天。
-SUBSCRIPTION_DURATIONS_HOURS: tuple[int, ...] = (1, 24, 72, 168, 720, 2160, 8640)
+#: 方案允许的订阅时长（小时）：1 小时、1/3/7/30/90/365 天。
+SUBSCRIPTION_DURATIONS_HOURS: tuple[int, ...] = (1, 24, 72, 168, 720, 2160, 8760)
 
-#: 订阅界面默认展示的时长（30 / 90 / 360 天）。
-DEFAULT_VISIBLE_DURATIONS: tuple[int, ...] = (720, 2160, 8640)
+#: 订阅界面默认展示的时长（30 / 90 / 365 天）。
+DEFAULT_VISIBLE_DURATIONS: tuple[int, ...] = (720, 2160, 8760)
 
-#: 新注册租户的测试权益：360 天 SVIP（方案明确要求，A 端可改）。
+#: 新注册租户的测试权益：365 天 SVIP（方案明确要求，A 端可改）。
 DEFAULT_TRIAL_PLAN = SVIP_PLAN_CODE
-DEFAULT_TRIAL_HOURS = 8640
+DEFAULT_TRIAL_HOURS = 8760
 
 #: 默认套餐定义：(code, name, level, quota, sort, description)。
 DEFAULT_PLANS: tuple[tuple[str, str, int, int, int, str], ...] = (
@@ -85,11 +86,11 @@ DEFAULT_PLAN_FEATURES: dict[str, dict[str, Any]] = {
         "privileges": ["10 个受保护资产", "基础域名与内容检测", "人工举报通道"],
     },
     VIP_PLAN_CODE: {
-        "price_monthly": 199,
+        "price_monthly": 99,
         "privileges": ["100 个受保护资产", "完整检测与处置能力", "AI 研判报告"],
     },
     SVIP_PLAN_CODE: {
-        "price_monthly": 999,
+        "price_monthly": 199,
         "privileges": ["500 个受保护资产", "优先检测与处置", "定制化研判报告"],
     },
     INTERNAL_PLAN_CODE: {
@@ -103,6 +104,9 @@ EPOCH = datetime(2020, 1, 1, 0, 0, 0)
 
 #: 单次订阅的最大时长（10 年），防止误操作写出天文数字。
 MAX_DURATION_HOURS = 24 * 365 * 10
+
+#: 计费月按 30 天折算；升级抵扣按「完整剩余月数」计算。
+BILLING_MONTH_HOURS = 24 * 30
 
 #: 允许被覆盖的权益键及校验方式。
 OVERRIDE_KEYS = frozenset({"quota.assets"})
@@ -139,6 +143,19 @@ class EntitlementSnapshot:
             "expires_at": self.expires_at.isoformat() + "Z" if self.expires_at else None,
             "override_applied": self.override_applied,
         }
+
+
+def _billing_months(duration_hours: int) -> int:
+    """把订阅时长折算为计费月数：30 天=1、90 天=3、365 天=12。"""
+    return max(1, round(duration_hours / BILLING_MONTH_HOURS))
+
+
+def _monthly_price(features: dict[str, Any]) -> int:
+    """从套餐权益版本里取月价；缺失或非法一律按 0 处理。"""
+    price = features.get("price_monthly")
+    if isinstance(price, bool) or not isinstance(price, int | float):
+        return 0
+    return max(0, int(price))
 
 
 class EntitlementService:
@@ -295,7 +312,8 @@ class EntitlementService:
     ) -> dict[str, Any]:
         """为租户开通/续期套餐。
 
-        * 同一套餐续费：从原到期时间顺延（不浪费剩余时长）；
+        * 同一套餐续费：在原到期时间之后追加新周期，旧周期保持有效，
+          因此当前权益不会出现「新旧订阅之间空档」；
         * 切换套餐：旧订阅立即取消，新订阅从现在开始。
         """
         if duration_hours <= 0 or duration_hours > MAX_DURATION_HOURS:
@@ -317,31 +335,54 @@ class EntitlementService:
                     select(Subscription).where(
                         Subscription.tenant_id == tenant_id,
                         Subscription.cancelled_at.is_(None),
+                        Subscription.starts_at <= now,
                         Subscription.expires_at > now,
                     )
                 )
             )
-            same_plan = [item for item in active if item.plan_code == plan_code]
-            starts_at = now
+            # 续费优先复用同套餐的订阅记录，直接把到期时间往后顺延。
+            # 这样不会出现「旧记录已取消、新记录还没开始」的空档，也避免
+            # 连续点击两次开通后当前套餐掉回免费版。
+            same_plan = list(
+                session.scalars(
+                    select(Subscription).where(
+                        Subscription.tenant_id == tenant_id,
+                        Subscription.plan_code == plan_code,
+                        Subscription.cancelled_at.is_(None),
+                        Subscription.expires_at > now,
+                    )
+                )
+            )
             if same_plan:
-                starts_at = max(item.expires_at for item in same_plan)
+                record = max(same_plan, key=lambda item: item.expires_at)
+                # 兼容旧版本留下的「未来才开始」记录：把它拉回当前时间，
+                # 避免续费后仍有一段无权益的空档。
+                if record.starts_at > now:
+                    record.starts_at = now
+                record.expires_at = record.expires_at + timedelta(hours=duration_hours)
+                record.created_by = actor
+                if note:
+                    record.note = note[:2000]
                 for item in same_plan:
-                    item.cancelled_at = now
+                    if item is not record:
+                        item.cancelled_at = now
+            else:
+                record = Subscription(
+                    tenant_id=tenant_id,
+                    plan_code=plan_code,
+                    starts_at=now,
+                    expires_at=now + timedelta(hours=duration_hours),
+                    cancelled_at=None,
+                    source=source,
+                    created_by=actor,
+                    note=note[:2000],
+                )
+                session.add(record)
+            # 切换套餐时旧套餐立即失效；同套餐记录保留。
             for item in active:
                 if item.plan_code != plan_code and item.cancelled_at is None:
                     item.cancelled_at = now
 
-            record = Subscription(
-                tenant_id=tenant_id,
-                plan_code=plan_code,
-                starts_at=starts_at,
-                expires_at=starts_at + timedelta(hours=duration_hours),
-                cancelled_at=None,
-                source=source,
-                created_by=actor,
-                note=note[:2000],
-            )
-            session.add(record)
             session.flush()
             log_event(
                 logger,
@@ -354,6 +395,78 @@ class EntitlementService:
             )
             return _subscription_view(record)
 
+    def quote_upgrade(
+        self,
+        tenant_id: int,
+        plan_code: str,
+        *,
+        duration_hours: int,
+    ) -> dict[str, Any]:
+        """计算升级到目标套餐的应付金额。
+
+        计费规则
+        --------
+        * 月价 × 购买月数 = 原价；
+        * 仅当目标套餐等级高于当前套餐时才抵扣旧套餐；
+        * 抵扣额 = min(旧套餐剩余计费月数, 购买月数) × 旧套餐月价；
+        * 剩余时间向上取整：刚开通 60 天、过了几秒后仍算 2 个计费月，
+          否则用户会看到「刚买完就少抵扣一个月」。
+
+        示例：剩余 2 个月 VIP（¥99/月）升级 SVIP（¥199/月）：
+        买 1 个月应付 ``199 - 99 = 100``；买 3 个月应付 ``597 - 198 = 399``。
+        """
+        if duration_hours <= 0 or duration_hours > MAX_DURATION_HOURS:
+            raise InputError("订阅时长不合法")
+        now = self._clock()
+        with self._database.session_scope() as session:
+            tenant = session.get(Tenant, tenant_id)
+            if tenant is None:
+                raise NotFoundError("租户不存在")
+            plan = session.scalars(select(Plan).where(Plan.code == plan_code)).first()
+            if plan is None or not plan.enabled:
+                raise NotFoundError("套餐不存在或已停用")
+            snapshot = self._entitlements_in_session(session, tenant_id, now)
+            version = self._version_at(session, plan_code, now)
+            features = dict(version.features or {}) if version is not None else {}
+            plan_name = plan.name
+            plan_level = plan.level
+
+        months = _billing_months(duration_hours)
+        new_monthly = _monthly_price(features)
+        list_price = new_monthly * months
+        upgrade = plan_level > snapshot.level
+        remaining_months = 0
+        if upgrade and snapshot.expires_at is not None:
+            remaining_seconds = max(0.0, (snapshot.expires_at - now).total_seconds())
+            # 用向上取整：刚买 60 天、过了几秒后仍应算 2 个完整计费月，
+            # 否则用户会看到「刚开通就少抵扣一个月」。
+            remaining_months = (
+                math.ceil(remaining_seconds / (BILLING_MONTH_HOURS * 3600))
+                if remaining_seconds > 0
+                else 0
+            )
+        credit_months = min(remaining_months, months)
+        current_monthly = _monthly_price(snapshot.features)
+        credit = credit_months * current_monthly
+        return {
+            "plan_code": plan_code,
+            "plan_name": plan_name,
+            "duration_hours": duration_hours,
+            "months": months,
+            "currency": "CNY",
+            "list_price": list_price,
+            "credit": credit,
+            "payable": max(0, list_price - credit),
+            "upgrade": upgrade,
+            "current_plan_code": snapshot.plan_code,
+            "current_plan_name": snapshot.plan_name,
+            "current_plan_level": snapshot.level,
+            "current_monthly_price": current_monthly,
+            "new_monthly_price": new_monthly,
+            "remaining_months": remaining_months,
+            "credit_months": credit_months,
+        }
+
     def grant_trial(
         self,
         tenant_id: int,
@@ -361,7 +474,7 @@ class EntitlementService:
         hours: int = DEFAULT_TRIAL_HOURS,
         actor: str = "system",
     ) -> dict[str, Any]:
-        """新租户的测试权益：默认 360 天 SVIP（方案要求）。"""
+        """新租户的测试权益：默认 365 天 SVIP（方案要求）。"""
         return self.subscribe(
             tenant_id,
             DEFAULT_TRIAL_PLAN,

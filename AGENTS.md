@@ -89,6 +89,7 @@ npm run dev:admin      # 开发服务 5174（/api 代理到 8000）
 | 租户 / 账号 / 登录 / 会话 / CSRF | `app/services/accounts.py`、`app/services/tenancy.py`、`app/core/auth_guard.py`、`app/api/local/auth.py` |
 | 注册 / 验证码找回 / 个人资料 / 头像 | `app/services/accounts.py`（`register_tenant` / `recover_password` / `update_profile`）、`app/services/verification.py` |
 | 套餐 / 订阅 / 权益版本 / 资产配额 | `app/services/plans.py`、`app/api/local/subscription.py` |
+| 测试模式 / 正式服务 / 验证码收紧 | `app/services/test_mode.py`、`app/api/platform/root.py`（A 端设置页） |
 | A 端平台控制台 / 公告 | `app/services/platform.py`、`app/api/platform/root.py`（仅 internal 构建） |
 | 构建版本隔离（B 端 / B+A） | `app/core/build_info.py`、`scripts/build-exe.ps1`、`scripts/build-elf.sh` |
 | 后台任务与调度 | `app/scheduler/` |
@@ -129,7 +130,7 @@ npm run dev:admin      # 开发服务 5174（/api 代理到 8000）
 | Windows 与 WSL 共用 `server/.venv` | Windows 脚本会检查 `pyvenv.cfg` 并自动重建；Linux 侧（`launch.sh` / `build-elf.sh`）改用 `server/.venv-linux`，不再删除 Windows venv |
 | 直接采信 `X-Forwarded-For` | 客户端可伪造；只有配置 `abuse.trusted_proxies` 后才解析（`app/utils/net.py`） |
 | 给页面加 CSP 时放行内联脚本 | 会抵消 XSS 防护；统一在 `app/core/http_security.py` 维护 |
-| A 端注册绕过部署令牌，或把新账号直接建成 OWNER | 平台注册默认应只创建只读 ANALYST；写权限必须由现有 OWNER 显式授予 |
+| 把企业成员直接建成 OWNER，或绕过 B 端最小权限 | 企业租户必须遵循最小权限，写权限由现有 OWNER 显式授予；A 端内部运营控制台是例外，平台账号统一拥有完整权限 |
 | 把验证码明文写入日志、列表接口或 `repr` | 验证码等价于临时改密凭证；日志只记录脱敏目标与渠道 |
 | 在 `stub` 模式下对外宣称「验证码已发送」 | 该模式不会真正发送，界面必须明确提示任意验证码可通过 |
 | 让设置页参与 `KeepAlive` 缓存 | 未保存的草稿会跨菜单残留，用户会误以为参数已生效；`App.vue` 的 `exclude` 必须保留 `SettingsView` |

@@ -83,6 +83,34 @@ def test_platform_bootstrap_is_idempotent(accounts: AccountService) -> None:
     assert second is None  # 已存在管理员时绝不覆盖密码
 
 
+def test_platform_bootstrap_allows_default_weak_password(accounts: AccountService) -> None:
+    created = accounts.ensure_platform_admin(
+        "root", "123456", tenant_slug="platform", tenant_name="平台运营"
+    )
+
+    assert created is not None
+    login = accounts.authenticate("root", "123456", tenant_slug="platform")
+    assert login.principal.role is UserRole.OWNER
+
+
+def test_platform_full_access_promotes_existing_analyst(accounts: AccountService) -> None:
+    tenant = accounts.ensure_tenant(
+        "platform", "平台运营", plan_code="internal", allow_reserved=True
+    )
+    accounts.create_user(
+        tenant_id=int(tenant["id"]),
+        username="operator",
+        password=STRONG_PASSWORD,
+        role=UserRole.ANALYST,
+    )
+
+    promoted = accounts.ensure_platform_full_access("platform")
+
+    assert promoted == 1
+    login = accounts.authenticate("operator", STRONG_PASSWORD, tenant_slug="platform")
+    assert login.principal.role is UserRole.OWNER
+
+
 def test_registration_cannot_take_reserved_slug(settings: Settings, database: Database) -> None:
     settings.auth.allow_registration = True
     service = AccountService(settings=settings, database=database)

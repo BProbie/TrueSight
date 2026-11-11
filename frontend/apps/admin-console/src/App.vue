@@ -99,7 +99,7 @@ interface Announcement {
   effective_from: string;
 }
 
-type AuthScreen = 'login' | 'register' | 'recover';
+type AuthScreen = 'setup' | 'login' | 'register' | 'recover';
 
 const TENANT_STORAGE_KEY = 'truesight.admin.lastTenant';
 
@@ -171,10 +171,10 @@ const authMode = computed<'loading' | 'setup' | 'login' | 'ready'>(() => {
   return status.setup_required ? 'setup' : 'login';
 });
 
-/** 未登录时具体展示哪一屏（初始化优先级最高）。 */
+/** 未登录时具体展示哪一屏（与 /root/ 一致：始终是一张卡片内的分段切换）。 */
 const authPanel = computed<'loading' | 'setup' | 'login' | 'register' | 'recover' | 'ready'>(() => {
   const mode = authMode.value;
-  if (mode !== 'login') return mode;
+  if (mode === 'loading' || mode === 'ready') return mode;
   return authScreen.value;
 });
 
@@ -185,6 +185,13 @@ async function loadAuth(): Promise<void> {
     const status = await api.get<AuthStatus>('/auth/status');
     auth.value = status;
     setCsrfToken(status.user?.csrf_token ?? null);
+    // 首次部署默认停在「初始化」；初始化完成后回到常规登录。
+    if (status.setup_required && authScreen.value === 'login') {
+      authScreen.value = 'setup';
+    }
+    if (!status.setup_required && authScreen.value === 'setup') {
+      authScreen.value = 'login';
+    }
   } catch (caught) {
     auth.value = null;
     authError.value = caught instanceof Error ? caught.message : '无法连接后端服务';
@@ -380,6 +387,7 @@ async function logout(): Promise<void> {
   }
   setCsrfToken(null);
   announcements.value = [];
+  authScreen.value = 'login';
   await loadAuth();
 }
 
@@ -614,52 +622,40 @@ function goHome() {
   </div>
 
   <section v-else-if="authPanel !== 'ready'" class="auth-screen">
-    <form v-if="authPanel === 'setup'" class="auth-card" @submit.prevent="submitSetup">
-      <BrandLogo />
-      <h1>初始化管理员账号</h1>
-      <p class="auth-hint">
-        首次启动：创建组织所有者账号后即可进入管理后台。密码至少 10 位，且不能包含用户名。
-      </p>
-      <label class="auth-field">
-        <span>用户名</span>
-        <input v-model="authForm.username" type="text" autocomplete="username" maxlength="64" required />
-      </label>
-      <label class="auth-field">
-        <span>组织名称（可选）</span>
-        <input v-model="authForm.tenantName" type="text" maxlength="128" />
-      </label>
-      <label class="auth-field">
-        <span>密码</span>
-        <input
-          v-model="authForm.password"
-          type="password"
-          autocomplete="new-password"
-          maxlength="128"
-          required
-        />
-      </label>
-      <p v-if="authError" class="auth-error">{{ authError }}</p>
-      <button class="primary auth-submit" type="submit" :disabled="authSubmitting">
-        {{ authSubmitting ? '处理中…' : '创建并进入' }}
-      </button>
-    </form>
-
-    <div v-else class="auth-card">
+    <div class="auth-card">
       <BrandLogo />
       <h1>
-        {{ authPanel === 'register' ? '注册企业账号' : authPanel === 'recover' ? '找回密码' : '登录 TrueSight' }}
+        {{
+          authPanel === 'setup'
+            ? '初始化管理员账号'
+            : authPanel === 'register'
+              ? '注册企业账号'
+              : authPanel === 'recover'
+                ? '找回密码'
+                : '登录 TrueSight'
+        }}
       </h1>
       <p class="auth-hint">
         {{
-          authPanel === 'register'
-            ? '邮箱与手机号需验证。'
-            : authPanel === 'recover'
-              ? '通过邮箱或手机验证码重置密码。'
-              : '支持用户名 / 邮箱 / 手机号登录。'
+          authPanel === 'setup'
+            ? '首次启动：创建组织所有者账号后即可进入管理后台。密码至少 10 位，且不能包含用户名。'
+            : authPanel === 'register'
+              ? '邮箱与手机号需验证。'
+              : authPanel === 'recover'
+                ? '通过邮箱或手机验证码重置密码。'
+                : '支持用户名 / 邮箱 / 手机号登录。'
         }}
       </p>
 
-      <div v-if="authPanel !== 'setup'" class="auth-switch" role="tablist">
+      <div class="auth-switch" role="tablist">
+        <button
+          v-if="auth?.setup_required"
+          type="button"
+          :class="{ active: authPanel === 'setup' }"
+          @click="switchAuth('setup')"
+        >
+          初始化
+        </button>
         <button type="button" :class="{ active: authPanel === 'login' }" @click="switchAuth('login')">
           登录
         </button>
@@ -680,7 +676,38 @@ function goHome() {
         </button>
       </div>
 
-      <form v-if="authPanel === 'login'" class="auth-form" @submit.prevent="submitLogin">
+      <form v-if="authPanel === 'setup'" class="auth-form" @submit.prevent="submitSetup">
+        <label class="auth-field">
+          <span>用户名</span>
+          <input
+            v-model="authForm.username"
+            type="text"
+            autocomplete="username"
+            maxlength="64"
+            required
+          />
+        </label>
+        <label class="auth-field">
+          <span>组织名称（可选）</span>
+          <input v-model="authForm.tenantName" type="text" maxlength="128" />
+        </label>
+        <label class="auth-field">
+          <span>密码</span>
+          <input
+            v-model="authForm.password"
+            type="password"
+            autocomplete="new-password"
+            maxlength="128"
+            required
+          />
+        </label>
+        <p v-if="authError" class="auth-error">{{ authError }}</p>
+        <button class="primary auth-submit" type="submit" :disabled="authSubmitting">
+          {{ authSubmitting ? '处理中…' : '创建并进入' }}
+        </button>
+      </form>
+
+      <form v-else-if="authPanel === 'login'" class="auth-form" @submit.prevent="submitLogin">
         <label class="auth-field">
           <span>用户名 / 邮箱 / 手机号</span>
           <input

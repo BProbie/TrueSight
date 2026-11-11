@@ -5,7 +5,7 @@
  * 支付不在本页完成：这里只开通/续期权益（来源标注 self_service），
  * 真实收款与发票属于外部流程，避免界面假装扣费造成对账黑洞。
  */
-import { computed, onActivated, ref } from 'vue';
+import { computed, onActivated, ref, watch } from 'vue';
 
 import { api } from '@truesight/shared';
 
@@ -43,6 +43,26 @@ interface SubscriptionOverview {
     active: boolean;
   }[];
   can_manage: boolean;
+  test_mode: { enabled: boolean; default_enabled: boolean; source: string };
+}
+
+interface SubscriptionQuote {
+  plan_code: string;
+  plan_name: string;
+  duration_hours: number;
+  months: number;
+  currency: string;
+  list_price: number;
+  credit: number;
+  payable: number;
+  upgrade: boolean;
+  current_plan_code: string;
+  current_plan_name: string;
+  current_plan_level: number;
+  current_monthly_price: number;
+  new_monthly_price: number;
+  remaining_months: number;
+  credit_months: number;
 }
 
 const DURATION_LABELS: Record<number, string> = {
@@ -52,7 +72,7 @@ const DURATION_LABELS: Record<number, string> = {
   168: '7 天',
   720: '30 天',
   2160: '90 天',
-  8640: '360 天',
+  8760: '365 天',
 };
 
 const overview = ref<SubscriptionOverview | null>(null);
@@ -61,6 +81,10 @@ const busy = ref('');
 const error = ref('');
 const notice = ref('');
 const duration = ref(720);
+const selectedPlan = ref('');
+const quote = ref<SubscriptionQuote | null>(null);
+const quoteLoading = ref(false);
+let quoteSeq = 0;
 
 const usagePercent = computed(() => {
   const assets = overview.value?.assets;
@@ -72,9 +96,22 @@ function durationLabel(hours: number): string {
   return DURATION_LABELS[hours] ?? `${hours} 小时`;
 }
 
+/** 把订阅时长折算成计费周期：30 天=月、90 天=季、365 天=年。 */
+function billingPeriod(hours: number): { months: number; unit: string } {
+  if (hours >= 8760) return { months: 12, unit: '年' };
+  if (hours >= 2160) return { months: 3, unit: '季' };
+  return { months: 1, unit: '月' };
+}
+
+function planPriceFor(plan: Plan, hours: number): string {
+  const monthly = plan.features?.price_monthly;
+  if (typeof monthly !== 'number' || monthly <= 0) return '免费';
+  const period = billingPeriod(hours);
+  return `¥${monthly * period.months} / ${period.unit}`;
+}
+
 function planPrice(plan: Plan): string {
-  const price = plan.features?.price_monthly;
-  return typeof price === "number" && price > 0 ? `¥${price} / 月` : '免费';
+  return planPriceFor(plan, 720);
 }
 
 function planPrivileges(plan: Plan): string[] {
@@ -85,14 +122,46 @@ const currentPlan = computed(
   () => overview.value?.plans.find((plan) => plan.code === overview.value?.entitlements.plan_code) ?? null,
 );
 
+/** 正式服务不开放自助开通/降级：没有在线支付时，按钮必须禁用而不是假装成功。 */
+const testModeEnabled = computed(() => overview.value?.test_mode?.enabled !== false);
+
+/** 计算选中套餐在当前时长下的应付金额；后端负责升级抵扣，前端只展示。 */
+async function loadQuote(): Promise<void> {
+  if (!overview.value || !selectedPlan.value) {
+    quote.value = null;
+    return;
+  }
+  const seq = ++quoteSeq;
+  quoteLoading.value = true;
+  try {
+    const data = await api.get<SubscriptionQuote>('/admin/subscription/quote', {
+      plan_code: selectedPlan.value,
+      duration_hours: duration.value,
+    });
+    if (seq === quoteSeq) quote.value = data;
+  } catch {
+    if (seq === quoteSeq) quote.value = null;
+  } finally {
+    if (seq === quoteSeq) quoteLoading.value = false;
+  }
+}
+
+watch([selectedPlan, duration], () => {
+  void loadQuote();
+});
+
 async function load(): Promise<void> {
   loading.value = true;
   error.value = '';
   try {
     overview.value = await api.get<SubscriptionOverview>('/admin/subscription');
+    if (overview.value.plans.length && !overview.value.plans.some((p) => p.code === selectedPlan.value)) {
+      selectedPlan.value = overview.value.entitlements.plan_code;
+    }
     if (overview.value.plans.length && !overview.value.plans.some((p) => p.level > 0)) {
       notice.value = '当前仅提供基础套餐';
     }
+    void loadQuote();
   } catch (caught) {
     overview.value = null;
     error.value = caught instanceof Error ? caught.message : '无法读取订阅信息';
@@ -103,6 +172,10 @@ async function load(): Promise<void> {
 
 async function subscribe(planCode: string): Promise<void> {
   if (busy.value) return;
+  if (!testModeEnabled.value) {
+    error.value = '正式服务未接入在线支付，请联系平台运营开通或续期订阅';
+    return;
+  }
   busy.value = planCode;
   error.value = '';
   notice.value = '';
@@ -122,6 +195,10 @@ async function subscribe(planCode: string): Promise<void> {
 
 async function cancel(): Promise<void> {
   if (busy.value) return;
+  if (!testModeEnabled.value) {
+    error.value = '正式服务请联系平台运营取消订阅';
+    return;
+  }
   if (!globalThis.confirm('确定取消当前订阅？取消后立即回落到默认套餐。')) return;
   busy.value = 'cancel';
   error.value = '';
@@ -153,6 +230,9 @@ void load();
 
     <p v-if="error" class="error">{{ error }}</p>
     <p v-if="notice" class="notice">{{ notice }}</p>
+    <p v-if="overview && !testModeEnabled" class="mode-warning">
+      当前为正式服务：在线开通、续期与降级已关闭，请联系平台运营办理。
+    </p>
 
     <div v-if="loading && !overview" class="empty">正在读取订阅信息…</div>
 
@@ -200,12 +280,18 @@ void load();
       </div>
 
       <div class="plan-grid">
-        <article v-for="plan in overview.plans" :key="plan.code" class="plan-card">
+        <article
+          v-for="plan in overview.plans"
+          :key="plan.code"
+          class="plan-card"
+          :class="{ selected: selectedPlan === plan.code }"
+          @click="selectedPlan = plan.code"
+        >
           <header>
             <h4>{{ plan.name }}</h4>
             <span class="badge muted">{{ plan.quota_assets < 0 ? '不限' : `${plan.quota_assets} 个资产` }}</span>
           </header>
-          <div class="plan-price">{{ planPrice(plan) }}</div>
+          <div class="plan-price">{{ planPriceFor(plan, duration) }}</div>
           <p class="plan-desc">{{ plan.description }}</p>
           <ul v-if="planPrivileges(plan).length" class="plan-features">
             <li v-for="item in planPrivileges(plan)" :key="item">{{ item }}</li>
@@ -213,7 +299,7 @@ void load();
           <button
             class="primary"
             type="button"
-            :disabled="!overview.can_manage || busy !== ''"
+            :disabled="!overview.can_manage || busy !== '' || !testModeEnabled"
             @click="subscribe(plan.code)"
           >
             {{ busy === plan.code ? '处理中…' : `开通 ${durationLabel(duration)}` }}
@@ -221,9 +307,24 @@ void load();
         </article>
       </div>
 
+      <div v-if="quote" class="quote-strip">
+        <div class="quote-main">
+          <span class="muted-text">应付金额</span>
+          <strong>{{ quote.list_price > 0 ? `¥${quote.payable}` : '免费' }}</strong>
+        </div>
+        <p class="quote-detail">
+          {{ quote.plan_name }} · {{ quote.months }} 个月，原价 ¥{{ quote.list_price }}
+          <template v-if="quote.credit > 0">
+            ；已抵扣 {{ quote.current_plan_name }} 剩余 {{ quote.credit_months }} 个月
+            ¥{{ quote.credit }}
+          </template>
+        </p>
+      </div>
+      <p v-else-if="quoteLoading" class="empty">正在计算应付金额…</p>
+
       <div class="toolbar">
         <h4>订阅记录</h4>
-        <button class="ghost small" type="button" :disabled="!overview.can_manage || busy !== ''" @click="cancel">
+        <button class="ghost small" type="button" :disabled="!overview.can_manage || busy !== '' || !testModeEnabled" @click="cancel">
           取消当前订阅
         </button>
       </div>
@@ -326,6 +427,66 @@ void load();
   border-radius: 14px;
   border: 1px solid var(--panel-border);
   background: var(--panel);
+  cursor: pointer;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease,
+    transform 0.12s ease;
+}
+
+.plan-card:hover {
+  border-color: var(--accent-border);
+}
+
+.plan-card:active {
+  transform: scale(0.995);
+}
+
+/* 选中态只加描边与柔和光晕，不改变卡片尺寸，避免点击时布局跳动。 */
+.plan-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+.quote-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 0 18px;
+  padding: 12px 16px;
+  border: 1px dashed var(--accent-border);
+  border-radius: 12px;
+  background: var(--accent-soft);
+}
+
+.quote-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.quote-main strong {
+  color: var(--accent);
+  font-size: 1.45rem;
+}
+
+.quote-detail {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.6;
+}
+
+.mode-warning {
+  margin: 0 0 12px;
+  padding: 10px 14px;
+  border: 1px solid var(--warn-border, var(--panel-border));
+  border-radius: 10px;
+  background: var(--warn-soft, rgba(180, 120, 0, 0.08));
+  color: var(--warn, var(--text));
+  font-size: 0.84rem;
 }
 
 .plan-card header {

@@ -78,6 +78,13 @@ class PlanEntitlementRequest(BaseModel):
     note: str = Field(default="", max_length=2000)
 
 
+class TestModeUpdateRequest(BaseModel):
+    """服务形态切换：两个字段至少提供一个。"""
+
+    enabled: bool | None = None
+    default_enabled: bool | None = None
+
+
 class AnnouncementCreateRequest(BaseModel):
     title: str = Field(min_length=1, max_length=200)
     body: str = Field(default="", max_length=20_000)
@@ -109,4 +116,5 @@ __all__ = [
     "TenantOverrideRequest",
     "TenantSubscriptionRequest",
     "TenantUpdateRequest",
+    "TestModeUpdateRequest",
 ]

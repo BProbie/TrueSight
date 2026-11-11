@@ -50,6 +50,7 @@ from app.db.base import utcnow
 from app.db.enums import TenantStatus, UserRole, UserStatus
 from app.db.models import AuthSession, Tenant, User
 from app.db.session import Database
+from app.services.test_mode import ServiceModeService
 from app.services.verification import VerificationService, normalize_target, parse_channel
 
 logger = get_logger(__name__)
@@ -315,6 +316,7 @@ class AccountService:
         clock: Callable[[], datetime] = utcnow,
         monotonic_clock: Callable[[], float] | None = None,
         verification: VerificationService | None = None,
+        test_mode: ServiceModeService | None = None,
     ) -> None:
         self._settings = settings
         self._database = database
@@ -325,9 +327,11 @@ class AccountService:
             **({"clock": monotonic_clock} if monotonic_clock is not None else {}),
         )
         # 找回密码的验证码服务（默认演示模式，可注入真实发送渠道）。
+        # 测试模式关闭时 stub 会被强制提升为 strict（见 VerificationService.stub）。
         self._verification = verification or VerificationService(
             settings=settings,
             clock=monotonic_clock or time.monotonic,
+            test_mode_enabled=(test_mode.is_enabled if test_mode is not None else None),
         )
 
     @property
@@ -406,12 +410,37 @@ class AccountService:
                 password=password,
                 role=UserRole.OWNER,
                 display_name=username,
+                allow_weak_password=True,
             )
         except ConflictError:
             # 并发启动时另一个进程已创建，视为成功。
             return None
         log_event(logger, 30, "已创建平台初始管理员", username=user["username"])
         return user
+
+    def ensure_platform_full_access(self, tenant_slug: str) -> int:
+        """把平台租户内的所有账号提升为 ``OWNER``。
+
+        为什么平台普通账号也拥有最高权限
+        --------------------------------
+        ``/root/`` 是内部运营控制台，不是面向客户的多租户产品；运维同学
+        使用同一个控制台时不应再区分「只读分析员」与「所有者」。这里在启动
+        时幂等提升，保证历史 ANALYST 账号在新版本也会获得套餐、租户与公告
+        的完整操作权限。企业租户不受影响。
+        """
+        with self._database.session_scope() as session:
+            tenant = session.scalars(select(Tenant).where(Tenant.slug == tenant_slug)).first()
+            if tenant is None:
+                return 0
+            result = session.execute(
+                update(User)
+                .where(User.tenant_id == tenant.id, User.role != UserRole.OWNER)
+                .values(role=UserRole.OWNER)
+            )
+            promoted = int(result.rowcount or 0)
+        if promoted:
+            log_event(logger, 20, "平台账号已提升为所有者", count=promoted)
+        return promoted
 
     def default_tenant(self) -> dict[str, Any]:
         """读取默认租户；不存在时自动创建（兼容直接调用服务的测试）。"""
@@ -567,10 +596,21 @@ class AccountService:
         email: str = "",
         phone: str = "",
         must_change_password: bool = False,
+        allow_weak_password: bool = False,
     ) -> dict[str, Any]:
-        """在指定租户下创建账号。"""
+        """在指定租户下创建账号。
+
+        :param allow_weak_password: 仅供平台初始管理员使用：允许 ``123456``
+            这类部署默认口令通过策略校验。普通注册/成员创建一律保持严格校验。
+        """
         normalized = normalize_username(username)
-        self._validate_password(password, normalized)
+        if allow_weak_password:
+            if not password:
+                raise InputError("密码不能为空")
+            if len(password) > 128:
+                raise InputError("密码不能超过 128 个字符")
+        else:
+            self._validate_password(password, normalized)
         normalized_email = normalize_target(parse_channel("email"), email) if email.strip() else ""
         normalized_phone = normalize_target(parse_channel("phone"), phone) if phone.strip() else ""
 
@@ -582,7 +622,7 @@ class AccountService:
                 select(User).where(User.tenant_id == tenant_id, User.username == normalized)
             ).first()
             if duplicate is not None:
-                raise ConflictError("该用户名已存在")
+                raise ConflictError("账号已被注册")
             _ensure_contact_available(
                 session,
                 email=normalized_email,
@@ -1413,7 +1453,7 @@ def _ensure_contact_available(
         if exclude_user_id is not None:
             statement = statement.where(User.id != exclude_user_id)
         if session.scalars(statement).first() is not None:
-            raise ConflictError("该邮箱已被其他账号使用")
+            raise ConflictError("邮箱已被绑定")
     if phone:
         statement = _contact_scope(
             select(User.id).where(User.phone == phone),
@@ -1423,7 +1463,7 @@ def _ensure_contact_available(
         if exclude_user_id is not None:
             statement = statement.where(User.id != exclude_user_id)
         if session.scalars(statement).first() is not None:
-            raise ConflictError("该手机号已被其他账号使用")
+            raise ConflictError("手机号已被绑定")
 
 
 def _token_hash(token: str) -> str:

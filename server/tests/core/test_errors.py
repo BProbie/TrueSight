@@ -102,6 +102,18 @@ def test_to_dict_hides_internal_message_by_default() -> None:
     assert "10.0.0.5" not in str(payload)
 
 
+def test_input_and_conflict_errors_expose_specific_message() -> None:
+    """注册/绑定的具体原因要能到前端，而不是只剩「请求参数不合法」。"""
+    assert InputError("密码长度不足").to_dict()["message"] == "密码长度不足"
+    assert ConflictError("邮箱已被绑定").to_dict()["message"] == "邮箱已被绑定"
+
+
+def test_feature_disabled_error_exposes_actionable_message() -> None:
+    """正式服务拒绝开通时，要告诉用户下一步找谁，而不是「该功能当前未启用」。"""
+    message = "正式服务未接入在线支付，请联系平台运营开通或续期订阅"
+    assert FeatureDisabledError(message).to_dict()["message"] == message
+
+
 def test_to_dict_exposes_internal_only_when_asked() -> None:
     err = SsrfBlockedError("internal detail", detail={"resolved_ip": "10.0.0.5"})
     payload = err.to_dict(expose_internal=True)

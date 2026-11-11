@@ -92,16 +92,19 @@ class PlatformSettings(BaseModel):
     tenant_name: str = "平台运营"
     #: 首个平台管理员用户名；留空表示不自动创建。
     bootstrap_username: str = "root"
-    #: 首个平台管理员密码；留空表示不自动创建（不会使用任何默认密码）。
-    bootstrap_password: SecretStr | None = None
+    #: 首个平台管理员初始密码；默认 123456 仅用于内部部署首次登录。
+    #:
+    #: 首次启动会用它创建 root；已有平台账号时不会覆盖密码。登录后应立即修改，
+    #: 这属于部署便利性优先的明确取舍，不是推荐的生产口令。
+    bootstrap_password: SecretStr | None = SecretStr("123456")
     #: A 端会话 Cookie 名称（与 B 端完全分离）。
     cookie_name: str = "ts_root_session"
-    #: 是否开放 A 端自助注册（默认开启；新账号固定为只读 ANALYST）。
+    #: 是否开放 A 端自助注册（默认开启；新账号直接拥有平台完整权限）。
     allow_registration: bool = True
     #: 平台账号注册令牌；留空表示不校验，配置后注册必须携带。
     #:
     #: 这是一个可选的加固项：A 端只在内部构建 + local 模式存在，默认注册
-    #: 只会产生只读账号；需要更严格时再配置令牌。
+    #: 会创建完整权限账号；需要更严格时再配置令牌。
     registration_token: SecretStr | None = None
 
 
@@ -243,7 +246,8 @@ class AuthSettings(BaseModel):
 
     安全默认值
     ----------
-    * ``allow_registration=False``：自助注册会创建新租户，默认关闭；
+    * ``allow_registration=True``：管理后台默认开放自助注册，部署方可在 ``.env``
+      中显式关闭或设置邀请码；
     * 单账号只允许一个活跃会话（``max_sessions_per_user=1``），对应方案
       「一个账号最多只允许一台设备同时在线」；A 端可按用户调整；
     * 连续失败达到阈值即锁定一段时间，且错误信息不区分「用户不存在」与
@@ -520,6 +524,12 @@ class Settings(BaseSettings):
                 "找回密码验证码处于演示模式（stub）：任意验证码均可通过。"
                 "上线前请切换为 strict 并接入邮件/短信发送渠道。"
             )
+        if (
+            self.is_internal
+            and self.platform.bootstrap_password is not None
+            and self.platform.bootstrap_password.get_secret_value() == "123456"
+        ):
+            warnings.append("A 端平台初始密码仍为默认值 123456，首次登录后请立即在「我的」中修改。")
         return warnings
 
     def compatibility_warnings(self) -> list[str]:

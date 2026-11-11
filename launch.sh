@@ -139,6 +139,7 @@ echo ""
 echo "  公网侧页面：http://127.0.0.1:$PORT/"
 if [ "$MODE" = "local" ]; then
     echo "  管理后台：  http://127.0.0.1:$PORT/admin/"
+    echo "  平台控制台：http://127.0.0.1:$PORT/root/"
 else
     echo "  公网模式：无管理后台（只提供脱敏数据与举报受理）"
 fi

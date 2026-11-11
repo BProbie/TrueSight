@@ -224,7 +224,7 @@ def test_announcements_reach_business_endpoint(internal_client: TestClient) -> N
     assert [item["title"] for item in enterprise.json()["items"]] == ["系统维护"]
 
 
-def test_analyst_can_publish_announcements_but_not_delete(
+def test_all_platform_accounts_can_publish_and_delete_announcements(
     tmp_path: Path, build_client: Callable[..., TestClient]
 ) -> None:
     with build_client(settings_override=_settings(tmp_path)) as client:
@@ -242,17 +242,17 @@ def test_analyst_can_publish_announcements_but_not_delete(
 
         published = client.post(
             "/root/api/v1/platform/announcements",
-            json={"title": "分析师公告", "body": "内容"},
+            json={"title": "运营公告", "body": "内容"},
             headers={"X-CSRF-Token": csrf},
         )
         assert published.status_code == 200, published.text
         announcement_id = published.json()["id"]
 
-        denied = client.delete(
+        deleted = client.delete(
             f"/root/api/v1/platform/announcements/{announcement_id}",
             headers={"X-CSRF-Token": csrf},
         )
-        assert denied.status_code == 403
+        assert deleted.status_code == 200, deleted.text
 
 
 def test_future_announcement_is_hidden_until_effective(
@@ -341,7 +341,30 @@ def test_platform_registration_is_open_by_default(
         )
 
         assert created.status_code == 200, created.text
-        assert created.json()["user"]["role"] == "analyst"
+        assert created.json()["user"]["role"] == "owner"
+
+
+def test_platform_registration_reports_duplicate_account(
+    tmp_path: Path, build_client: Callable[..., TestClient]
+) -> None:
+    with build_client(settings_override=_settings(tmp_path)) as client:
+        assert (
+            client.post(
+                "/root/api/v1/platform/auth/register",
+                json=_platform_register_payload(),
+            ).status_code
+            == 200
+        )
+        duplicate = client.post(
+            "/root/api/v1/platform/auth/register",
+            json=_platform_register_payload(
+                email="other@example.com",
+                phone="13700137001",
+            ),
+        )
+
+        assert duplicate.status_code == 409
+        assert duplicate.json()["error"]["message"] == "账号已被注册"
 
 
 def test_platform_registration_can_be_closed(
@@ -359,7 +382,7 @@ def test_platform_registration_can_be_closed(
         assert response.json()["error"]["code"] == "feature_disabled"
 
 
-def test_platform_registration_creates_analyst_only(
+def test_platform_registration_grants_full_access(
     tmp_path: Path, build_client: Callable[..., TestClient]
 ) -> None:
     settings = _settings(tmp_path, registration_token=ROOT_INVITE)
@@ -376,16 +399,15 @@ def test_platform_registration_creates_analyst_only(
         )
         assert created.status_code == 200, created.text
         payload = created.json()
-        assert payload["user"]["role"] == "analyst"
+        assert payload["user"]["role"] == "owner"
 
         login = client.post(
             "/root/api/v1/platform/auth/login",
             json={"username": "operator", "password": STRONG_PASSWORD},
         )
         assert login.status_code == 200
-        # 分析员可以只读，但不能执行平台写操作。
         assert client.get("/root/api/v1/platform/overview").status_code == 200
-        forbidden = client.post(
+        allowed = client.post(
             "/root/api/v1/platform/tenants",
             json={
                 "slug": "acme",
@@ -395,7 +417,7 @@ def test_platform_registration_creates_analyst_only(
             },
             headers={"X-CSRF-Token": login.json()["user"]["csrf_token"]},
         )
-        assert forbidden.status_code == 403
+        assert allowed.status_code == 200, allowed.text
 
 
 def test_platform_and_business_contacts_are_independent(
@@ -532,3 +554,84 @@ def test_platform_recovery_via_verification_code(
             json={"username": "operator", "password": "N3w-Account!2027"},
         )
         assert login.status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# 服务形态（测试 / 正式）
+# ---------------------------------------------------------------------------
+
+
+def test_test_mode_settings_require_login_and_csrf(internal_client: TestClient) -> None:
+    assert internal_client.get("/root/api/v1/platform/settings/test-mode").status_code == 401
+
+    payload = _login_platform(internal_client)
+    current = internal_client.get("/root/api/v1/platform/settings/test-mode")
+    assert current.status_code == 200, current.text
+    assert current.json() == {
+        "enabled": True,
+        "default_enabled": True,
+        "source": "default",
+        "verification_mode": "stub",
+        "verification_configured": "stub",
+    }
+
+    without_csrf = internal_client.patch(
+        "/root/api/v1/platform/settings/test-mode",
+        json={"enabled": False},
+    )
+    assert without_csrf.status_code == 403
+    assert without_csrf.json()["error"]["code"] == "csrf_invalid"
+
+    updated = internal_client.patch(
+        "/root/api/v1/platform/settings/test-mode",
+        json={"enabled": False},
+        headers={"X-CSRF-Token": _csrf(payload)},
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["enabled"] is False
+    assert updated.json()["source"] == "explicit"
+    # 正式服务下即使部署配置仍是 stub，实际也必须按 strict 校验。
+    assert updated.json()["verification_mode"] == "strict"
+
+    restored = internal_client.patch(
+        "/root/api/v1/platform/settings/test-mode",
+        json={"enabled": True},
+        headers={"X-CSRF-Token": _csrf(payload)},
+    )
+    assert restored.json()["verification_mode"] == "stub"
+
+
+def test_default_test_mode_does_not_override_explicit_choice(
+    internal_client: TestClient,
+) -> None:
+    payload = _login_platform(internal_client)
+    csrf = _csrf(payload)
+
+    internal_client.patch(
+        "/root/api/v1/platform/settings/test-mode",
+        json={"enabled": False},
+        headers={"X-CSRF-Token": csrf},
+    )
+    changed_default = internal_client.patch(
+        "/root/api/v1/platform/settings/test-mode",
+        json={"default_enabled": True},
+        headers={"X-CSRF-Token": csrf},
+    )
+
+    assert changed_default.status_code == 200
+    assert changed_default.json()["default_enabled"] is True
+    assert changed_default.json()["enabled"] is False
+    assert changed_default.json()["source"] == "explicit"
+
+
+def test_test_mode_update_rejects_empty_body(internal_client: TestClient) -> None:
+    payload = _login_platform(internal_client)
+
+    response = internal_client.patch(
+        "/root/api/v1/platform/settings/test-mode",
+        json={},
+        headers={"X-CSRF-Token": _csrf(payload)},
+    )
+
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "invalid_input"

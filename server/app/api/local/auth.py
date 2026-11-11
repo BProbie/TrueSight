@@ -111,7 +111,7 @@ async def auth_status(context: ContextDep, principal: OptionalPrincipalDep) -> d
         "edition": context.settings.edition.value,
         "registration_enabled": config.allow_registration,
         "registration_requires_invite": bool(config.registration_invite_code.strip()),
-        "verification_mode": config.verification_mode,
+        "verification_mode": context.accounts.verification.mode,
         "setup_allowed": context.settings.bootstrap_allowed,
         "setup_required": (
             context.accounts.setup_required() if context.settings.bootstrap_allowed else False
@@ -159,7 +159,7 @@ async def register(
     if not context.settings.auth.allow_registration:
         raise ForbiddenError("当前部署未开放自助注册")
     slug = payload.slug.strip().lower() or derive_tenant_slug(payload.username)
-    name = payload.name.strip() or f"{payload.username.strip()} 的组织"
+    name = payload.name.strip() or "无组织"
     account, _owner = context.accounts.register_tenant(
         slug=slug,
         name=name,
@@ -172,8 +172,10 @@ async def register(
         invite_code=payload.invite_code,
         client_hash=_client_hash(request, context),
     )
-    # 方案要求：新注册用户默认获得 360 天 SVIP 测试权益（A 端可调整）。
-    context.entitlements.grant_trial(int(account["id"]))
+    # 测试服务：新注册用户默认获得 365 天 SVIP 测试权益（A 端可调整）。
+    # 正式服务不赠送付费套餐，新租户停在免费版，由运营按合同开通。
+    if context.test_mode.is_enabled():
+        context.entitlements.grant_trial(int(account["id"]))
     result = context.accounts.authenticate(
         payload.username,
         payload.password,

@@ -40,6 +40,52 @@ from app.web import mount_frontends
 
 logger = get_logger(__name__)
 
+#: 参数校验错误里最常见的字段中文名；未覆盖的字段直接回显字段名。
+_FIELD_LABELS = {
+    "username": "用户名",
+    "password": "密码",
+    "new_password": "新密码",
+    "email": "邮箱",
+    "email_code": "邮箱验证码",
+    "phone": "手机号",
+    "phone_code": "手机验证码",
+    "code": "验证码",
+    "tenant": "组织标识",
+    "slug": "组织标识",
+    "name": "组织名称",
+    "target": "邮箱或手机号",
+    "channel": "验证方式",
+    "invite_code": "邀请码",
+    "token": "注册令牌",
+}
+
+
+def _validation_message(exc: RequestValidationError) -> str:
+    """把 Pydantic 校验错误转成一句用户能看懂的中文。
+
+    为什么不直接返回 ``请求参数不合法。``：前端需要告诉用户具体是哪个字段
+    出了问题（例如密码太短、手机号格式不对），否则用户只能反复试错。
+    """
+    errors = exc.errors()
+    if not errors:
+        return "请求参数不合法。"
+    first = errors[0]
+    location = [part for part in first.get("loc", ()) if isinstance(part, str) and part != "body"]
+    field = location[-1] if location else ""
+    label = _FIELD_LABELS.get(field, field or "请求参数")
+    error_type = str(first.get("type", ""))
+    if error_type == "missing":
+        return f"请填写{label}"
+    if error_type in {"string_too_short", "too_short"}:
+        return f"{label}长度不足"
+    if error_type in {"string_too_long", "too_long"}:
+        return f"{label}过长"
+    if error_type in {"string_type", "int_type", "int_parsing", "float_type", "bool_type"}:
+        return f"{label}格式不正确"
+    if error_type == "literal_error":
+        return f"{label}取值不合法"
+    return f"{label}不合法。"
+
 
 def _error_response(exc: TrueSightError, *, expose_internal: bool) -> JSONResponse:
     headers: dict[str, str] = {}
@@ -67,6 +113,8 @@ def _bootstrap_platform(context: AppContext, settings: Settings) -> None:
         plan_code="internal",
         allow_reserved=True,
     )
+    # 内部运营控制台不区分只读分析员：历史 ANALYST 账号也提升为最高权限。
+    context.accounts.ensure_platform_full_access(config.tenant_slug)
     password = config.bootstrap_password.get_secret_value() if config.bootstrap_password else ""
     if not config.bootstrap_username.strip() or not password:
         log_event(
@@ -125,6 +173,9 @@ def create_app(
         if effective_settings.is_local:
             # 单机部署场景下自动建表；生产环境应改用 `alembic upgrade head`。
             effective_context.database.create_all()
+            # 服务形态（测试/正式）影响验证码与自助开通，建表后立即恢复，
+            # 避免重启后又回到默认值、悄悄把正式服务变回测试服务。
+            effective_context.test_mode.load()
             # 账号体系依赖默认租户：建表后立即确保存在，后续所有登录/会话
             # 都能拿到稳定的租户边界（单机部署即「默认租户」）。
             effective_context.accounts.ensure_default_tenant()
@@ -215,7 +266,7 @@ def create_app(
             content={
                 "error": {
                     "code": "invalid_input",
-                    "message": "请求参数不合法。",
+                    "message": _validation_message(exc),
                     "detail": {"errors": exc.errors()} if effective_settings.debug else {},
                 }
             },

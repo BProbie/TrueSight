@@ -103,3 +103,16 @@ def test_strict_mode_without_sender_reports_not_delivered(settings: Settings) ->
 
     assert result["delivered"] is False
     assert service.verify_code("email", "owner@example.com", "123456") is False
+
+
+def test_formal_service_forces_strict_even_if_configured_stub(settings: Settings) -> None:
+    """测试模式关闭后，stub 不再放行任意验证码，避免正式服务被空码绕过。"""
+    settings.auth.verification_mode = "stub"
+    service = VerificationService(settings=settings, test_mode_enabled=lambda: False)
+
+    result = service.request_code("email", "owner@example.com")
+
+    assert service.mode == "strict"
+    assert result["mode"] == "strict"
+    assert result["delivered"] is False
+    assert service.verify_code("email", "owner@example.com", "任意内容") is False

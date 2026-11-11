@@ -76,7 +76,7 @@ interface AnnouncementRow {
   published: boolean;
 }
 
-type TabKey = 'overview' | 'tenants' | 'plans' | 'announcements' | 'profile';
+type TabKey = 'overview' | 'tenants' | 'plans' | 'announcements' | 'settings' | 'profile';
 type AuthScreen = 'login' | 'register' | 'recover';
 
 const TABS: { key: TabKey; label: string; hint: string }[] = [
@@ -84,6 +84,7 @@ const TABS: { key: TabKey; label: string; hint: string }[] = [
   { key: 'tenants', label: '租户', hint: '企业与配额' },
   { key: 'plans', label: '套餐', hint: '权益版本' },
   { key: 'announcements', label: '公告', hint: '发布与草稿' },
+  { key: 'settings', label: '设置', hint: '测试与正式' },
   { key: 'profile', label: '我的', hint: '个人资料' },
 ];
 
@@ -184,6 +185,18 @@ const profilePhoneCode = verification.stateOf('profilePhone');
 const passwordForm = reactive({ current: '', next: '', confirm: '' });
 const deleteForm = reactive({ password: '' });
 const deleting = ref(false);
+
+/** 服务形态：测试模式 / 正式服务（A 端设置页维护）。 */
+interface TestModeState {
+  enabled: boolean;
+  default_enabled: boolean;
+  source: string;
+  verification_mode: string;
+  verification_configured: string;
+}
+
+const testMode = ref<TestModeState | null>(null);
+const testModeSaving = ref(false);
 
 const loggedIn = computed(() => user.value !== null);
 const isOwner = computed(() => user.value?.role === 'owner');
@@ -433,16 +446,18 @@ async function logout(): Promise<void> {
 async function loadAll(): Promise<void> {
   error.value = '';
   try {
-    const [summary, tenantList, planList, announcementList] = await Promise.all([
+    const [summary, tenantList, planList, announcementList, mode] = await Promise.all([
       platformApi.get<NonNullable<typeof overview.value>>('/platform/overview'),
       platformApi.get<{ items: TenantRow[] }>('/platform/tenants'),
       platformApi.get<{ items: PlanRow[] }>('/platform/plans'),
       platformApi.get<{ items: AnnouncementRow[] }>('/platform/announcements'),
+      platformApi.get<TestModeState>('/platform/settings/test-mode'),
     ]);
     overview.value = summary;
     tenants.value = tenantList.items;
     plans.value = planList.items;
     announcements.value = announcementList.items;
+    testMode.value = mode;
     for (const tenant of tenants.value) {
       quotaDrafts[tenant.id] = tenant.entitlements.quota_assets;
     }
@@ -491,6 +506,30 @@ async function cancelSubscription(tenant: TenantRow): Promise<void> {
     await loadAll();
   } catch (caught) {
     error.value = messageOf(caught, '取消失败');
+  }
+}
+
+/** 切换服务形态；两个开关分别对应「默认值」与「当前值」。 */
+async function updateTestMode(patch: { enabled?: boolean; default_enabled?: boolean }): Promise<void> {
+  if (testModeSaving.value) return;
+  testModeSaving.value = true;
+  error.value = '';
+  notice.value = '';
+  try {
+    testMode.value = await platformApi.patch<TestModeState>(
+      '/platform/settings/test-mode',
+      patch,
+    );
+    notice.value =
+      'enabled' in patch
+        ? testMode.value.enabled
+          ? '已切换为测试服务'
+          : '已切换为正式服务'
+        : '默认服务形态已更新';
+  } catch (caught) {
+    error.value = messageOf(caught, '保存服务形态失败');
+  } finally {
+    testModeSaving.value = false;
   }
 }
 
@@ -837,6 +876,12 @@ function resetSidebarWidth(): void {
   persistSidebarWidth();
 }
 
+function switchAuth(screen: AuthScreen): void {
+  error.value = '';
+  authNotice.value = '';
+  authScreen.value = screen;
+}
+
 function goHome(): void {
   tab.value = 'overview';
   void loadAll();
@@ -888,7 +933,7 @@ onUnmounted(() => {
           authScreen === 'register'
             ? registrationRequiresToken
               ? '邮箱与手机号需验证；注册需要部署令牌。'
-              : '邮箱与手机号需验证；新账号为只读账号。'
+              : '邮箱与手机号需验证；新账号拥有完整权限。'
             : authScreen === 'recover'
               ? '通过邮箱或手机验证码重置密码。'
               : '仅限平台运营账号。'
@@ -896,21 +941,25 @@ onUnmounted(() => {
       </p>
 
       <div class="auth-switch" role="tablist">
-        <button type="button" :class="{ active: authScreen === 'login' }" @click="authScreen = 'login'">
+        <button
+          type="button"
+          :class="{ active: authScreen === 'login' }"
+          @click="switchAuth('login')"
+        >
           登录
         </button>
         <button
           v-if="registrationEnabled"
           type="button"
           :class="{ active: authScreen === 'register' }"
-          @click="authScreen = 'register'"
+          @click="switchAuth('register')"
         >
           注册
         </button>
         <button
           type="button"
           :class="{ active: authScreen === 'recover' }"
-          @click="authScreen = 'recover'"
+          @click="switchAuth('recover')"
         >
           忘记密码
         </button>
@@ -1473,6 +1522,96 @@ onUnmounted(() => {
             </button>
           </article>
         </div>
+      </section>
+
+      <section v-if="tab === 'settings'" class="panel">
+        <div class="toolbar toolbar-spread">
+          <div>
+            <p class="eyebrow">服务形态</p>
+            <h3>测试服务与正式服务</h3>
+          </div>
+          <span v-if="testMode" class="badge" :class="testMode.enabled ? 'warn' : 'ok'">
+            {{ testMode.enabled ? '测试服务' : '正式服务' }}
+          </span>
+        </div>
+
+        <p v-if="!testMode" class="empty">正在读取服务形态…</p>
+        <template v-else>
+          <p class="muted small mode-summary">
+            当前模式来源：{{ testMode.source === 'explicit' ? '手动设置' : '部署默认值' }}；
+            验证码实际模式：
+            <strong>{{ testMode.verification_mode === 'stub' ? 'stub（任意验证码通过）' : 'strict（真实验证码）' }}</strong>。
+          </p>
+
+          <div class="mode-grid">
+            <article class="mode-card">
+              <div>
+                <h4>默认开启测试模式</h4>
+                <p class="muted small">
+                  只影响「尚未手动选择」时的初始形态；不会覆盖已经显式设置的当前模式。
+                  新部署默认开启，重置或首次启动时回到这个值。
+                </p>
+              </div>
+              <button
+                class="mode-switch"
+                :class="{ on: testMode.default_enabled }"
+                role="switch"
+                :aria-checked="testMode.default_enabled"
+                :disabled="testModeSaving"
+                @click="updateTestMode({ default_enabled: !testMode.default_enabled })"
+              >
+                {{ testMode.default_enabled ? '已开启' : '已关闭' }}
+              </button>
+            </article>
+
+            <article class="mode-card">
+              <div>
+                <h4>开启测试模式</h4>
+                <p class="muted small">
+                  当前实际形态。开启时允许免费开通/升降级、任意验证码通过、注册赠送测试权益；
+                  关闭后按正式服务收紧（见下方说明）。
+                </p>
+              </div>
+              <button
+                class="mode-switch"
+                :class="{ on: testMode.enabled }"
+                role="switch"
+                :aria-checked="testMode.enabled"
+                :disabled="testModeSaving"
+                @click="updateTestMode({ enabled: !testMode.enabled })"
+              >
+                {{ testMode.enabled ? '已开启' : '已关闭' }}
+              </button>
+            </article>
+          </div>
+
+          <div class="mode-note">
+            <div>
+              <h4>测试模式开启时</h4>
+              <ul>
+                <li>B 端可自助开通、续期、升降级套餐（不接在线支付，直接生效）。</li>
+                <li>注册/找回密码的验证码在 stub 模式下任意内容均可通过。</li>
+                <li>新注册租户自动获得 365 天 SVIP 测试权益。</li>
+              </ul>
+            </div>
+            <div>
+              <h4>正式服务（测试模式关闭）</h4>
+              <ul>
+                <li>B 端自助开通、续期、降级与取消全部拒绝，提示联系平台运营。</li>
+                <li>验证码强制按 strict 校验；部署仍需配置真实发送渠道，否则用户收不到验证码。</li>
+                <li>新注册租户停在免费版，由 A 端按合同手工开通套餐。</li>
+              </ul>
+            </div>
+          </div>
+
+          <p
+            v-if="!testMode.enabled && testMode.verification_configured === 'stub'"
+            class="mode-alert"
+          >
+            注意：部署仍配置为 stub 验证码。正式服务下会强制校验，但当前没有真实发送渠道，
+            注册与找回将无法完成；请配置 TRUESIGHT_AUTH__VERIFICATION_MODE=strict 并接入邮件/短信发送。
+          </p>
+        </template>
       </section>
 
       <section v-if="tab === 'profile'" class="panel profile-panel">
@@ -2248,6 +2387,97 @@ onUnmounted(() => {
   align-self: flex-start;
   border-color: color-mix(in srgb, var(--risk-high) 45%, var(--panel-border));
   color: var(--risk-high);
+}
+
+.mode-summary {
+  margin: 0 0 14px;
+}
+
+.mode-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+}
+
+.mode-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px;
+  border: 1px solid var(--panel-border);
+  border-radius: 14px;
+  background: var(--panel-soft);
+}
+
+.mode-card h4 {
+  margin: 0 0 6px;
+}
+
+.mode-card p {
+  margin: 0;
+  line-height: 1.6;
+}
+
+.mode-switch {
+  flex: none;
+  min-width: 76px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: 1px solid var(--panel-border);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 0.78rem;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease,
+    border-color 0.15s ease;
+}
+
+.mode-switch.on {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.mode-switch:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.mode-note {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  margin-top: 14px;
+  padding: 18px;
+  border: 1px solid var(--panel-border);
+  border-radius: 14px;
+  background: var(--panel);
+}
+
+.mode-note h4 {
+  margin: 0 0 8px;
+}
+
+.mode-note ul {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--muted);
+  font-size: 0.84rem;
+  line-height: 1.8;
+}
+
+.mode-alert {
+  margin: 14px 0 0;
+  padding: 12px 16px;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--panel-border));
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--warning) 12%, transparent);
+  color: var(--text);
+  font-size: 0.84rem;
+  line-height: 1.7;
 }
 
 .muted {

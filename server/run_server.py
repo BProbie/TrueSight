@@ -48,6 +48,24 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def banner_lines(settings: Settings, base_url: str) -> list[str]:
+    """生成启动横幅（拆成纯函数便于测试地址是否齐全）。"""
+    lines = [
+        "=" * 62,
+        f"TrueSight / 明鉴 {__version__}（{RELEASE_STAGE}）",
+        f"运行模式：{settings.mode.value}",
+        f"数据目录：{settings.resolved_data_dir}",
+        f"访问地址：{base_url}/",
+    ]
+    if settings.is_local:
+        lines.append(f"管理后台：{base_url}/admin/")
+        if settings.is_internal:
+            lines.append(f"平台控制台：{base_url}/root/")
+    lines.append("按 Ctrl+C 停止服务。")
+    lines.append("=" * 62)
+    return lines
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     """启动服务并阻塞到进程退出。"""
     # PyInstaller 的 onefile 模式在 Windows 上需要它来处理子进程冻结。
@@ -69,15 +87,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     browse_host = "127.0.0.1" if settings.host in {"0.0.0.0", "::"} else settings.host
     base_url = f"http://{browse_host}:{settings.port}"
 
-    print("=" * 62)
-    print(f"TrueSight / 明鉴 {__version__}（{RELEASE_STAGE}）")
-    print(f"运行模式：{settings.mode.value}")
-    print(f"数据目录：{settings.resolved_data_dir}")
-    print(f"访问地址：{base_url}/")
-    if settings.is_local:
-        print(f"管理后台：{base_url}/admin/")
-    print("按 Ctrl+C 停止服务。")
-    print("=" * 62)
+    print("\n".join(banner_lines(settings, base_url)))
 
     if not args.no_browser:
         # 等 Uvicorn 真正开始监听再打开，避免浏览器先拿到连接失败页。

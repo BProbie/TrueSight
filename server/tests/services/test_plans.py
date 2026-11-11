@@ -75,8 +75,9 @@ def _make_tenant(database: Database, *, slug: str = "acme", plan_code: str = FRE
 def test_default_plans_include_price_and_privileges(service: EntitlementService) -> None:
     plans = {item["code"]: item for item in service.list_plans()}
     vip = plans[VIP_PLAN_CODE]
-    assert vip["features"]["price_monthly"] == 199
+    assert vip["features"]["price_monthly"] == 99
     assert any("100" in item for item in vip["features"]["privileges"])
+    assert plans[SVIP_PLAN_CODE]["features"]["price_monthly"] == 199
     assert plans[FREE_PLAN_CODE]["features"]["price_monthly"] == 0
 
 
@@ -189,16 +190,18 @@ def test_subscription_expires_back_to_free(
     assert snapshot.quota_assets == 10
 
 
-def test_renewing_same_plan_extends_from_expiry(
-    service: EntitlementService, database: Database
+def test_renewing_same_plan_extends_expiry(
+    service: EntitlementService, clock: FakeClock, database: Database
 ) -> None:
     tenant_id = _make_tenant(database)
 
     first = service.subscribe(tenant_id, VIP_PLAN_CODE, duration_hours=24)
     second = service.subscribe(tenant_id, VIP_PLAN_CODE, duration_hours=24)
 
-    assert second["starts_at"] == first["expires_at"]
-    assert second["expires_at"] > second["starts_at"]
+    assert second["id"] == first["id"]
+    assert second["starts_at"] == first["starts_at"]
+    assert second["expires_at"] == "2026-01-03T00:00:00Z"
+    assert service.entitlements(tenant_id).expires_at == clock.now + timedelta(hours=48)
 
 
 def test_switching_plan_cancels_the_previous_one(
@@ -216,14 +219,14 @@ def test_switching_plan_cancels_the_previous_one(
     assert any(item["plan_code"] == VIP_PLAN_CODE and item["cancelled_at"] for item in history)
 
 
-def test_trial_is_360_days_svip(service: EntitlementService, database: Database) -> None:
+def test_trial_is_365_days_svip(service: EntitlementService, database: Database) -> None:
     tenant_id = _make_tenant(database)
     record = service.grant_trial(tenant_id)
 
     snapshot = service.entitlements(tenant_id)
     assert snapshot.plan_code == SVIP_PLAN_CODE
     assert snapshot.level == 2
-    assert DEFAULT_TRIAL_HOURS == 8640
+    assert DEFAULT_TRIAL_HOURS == 8760
     assert record["source"] == "trial"
 
 
@@ -245,6 +248,59 @@ def test_cancel_subscription_falls_back(service: EntitlementService, database: D
     assert service.cancel_subscription(tenant_id) == 1
 
     assert service.entitlements(tenant_id).plan_code == FREE_PLAN_CODE
+
+
+def test_renewing_same_plan_twice_keeps_plan_and_extends_expiry(
+    service: EntitlementService, clock: FakeClock, database: Database
+) -> None:
+    """连续两次开通同一套餐不能出现「旧订阅已取消、新订阅未开始」的空档。"""
+    tenant_id = _make_tenant(database)
+
+    service.subscribe(tenant_id, VIP_PLAN_CODE, duration_hours=720)
+    service.subscribe(tenant_id, VIP_PLAN_CODE, duration_hours=720)
+
+    snapshot = service.entitlements(tenant_id)
+    assert snapshot.plan_code == VIP_PLAN_CODE
+    assert snapshot.expires_at == clock.now + timedelta(hours=1440)
+
+
+def test_upgrade_quote_credits_remaining_months(
+    service: EntitlementService, database: Database
+) -> None:
+    tenant_id = _make_tenant(database)
+    service.subscribe(tenant_id, VIP_PLAN_CODE, duration_hours=1440)  # 剩余 2 个月
+
+    one_month = service.quote_upgrade(tenant_id, SVIP_PLAN_CODE, duration_hours=720)
+    assert one_month["upgrade"] is True
+    assert one_month["remaining_months"] == 2
+    assert one_month["credit_months"] == 1
+    assert one_month["list_price"] == 199
+    assert one_month["credit"] == 99
+    assert one_month["payable"] == 100
+
+    three_months = service.quote_upgrade(tenant_id, SVIP_PLAN_CODE, duration_hours=2160)
+    assert three_months["remaining_months"] == 2
+    assert three_months["credit_months"] == 2
+    assert three_months["list_price"] == 597
+    assert three_months["credit"] == 198
+    assert three_months["payable"] == 399
+
+
+def test_quote_does_not_credit_same_plan_or_downgrade(
+    service: EntitlementService, database: Database
+) -> None:
+    tenant_id = _make_tenant(database)
+    service.subscribe(tenant_id, SVIP_PLAN_CODE, duration_hours=720)
+
+    renewal = service.quote_upgrade(tenant_id, SVIP_PLAN_CODE, duration_hours=720)
+    assert renewal["upgrade"] is False
+    assert renewal["credit"] == 0
+    assert renewal["payable"] == 199
+
+    downgrade = service.quote_upgrade(tenant_id, VIP_PLAN_CODE, duration_hours=720)
+    assert downgrade["upgrade"] is False
+    assert downgrade["credit"] == 0
+    assert downgrade["payable"] == 99
 
 
 # ---------------------------------------------------------------------------

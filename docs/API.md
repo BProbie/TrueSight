@@ -34,6 +34,10 @@
 | `tenant_suspended` | 403 | 所属租户被停用 | 联系服务方 |
 | `quota_exceeded` | 403 | 套餐配额已用完（如受保护资产达上限） | 升级套餐或联系服务方 |
 
+`invalid_input` / `conflict` 的 `message` 会给出具体中文原因（例如
+`账号已被注册`、`邮箱已被绑定`、`手机号已被绑定`、`密码长度不足`），前端可直接展示；
+其余错误仍使用保守文案，避免泄露内部路径或主机信息。
+
 ---
 
 ## 一、公网接口
@@ -412,7 +416,7 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 | --- | --- | --- |
 | GET | `/api/v1/auth/status` | `auth_enabled / require_login / edition / setup_allowed / setup_required / registration_enabled / registration_requires_invite / verification_mode / authenticated / user` |
 | POST | `/api/v1/auth/setup` | 首次初始化：`{username, password, tenant_name?}`；只允许默认租户无账号时执行一次；企业构建默认禁用 |
-| POST | `/api/v1/auth/register` | 自助注册：`{username, password, email, email_code, phone, phone_code, slug?, name?, invite_code?}`；邮箱/手机号必填，在 B 端账号空间内唯一（与 A 端独立），验证码必填；组织名称/标识留空时自动派生 |
+| POST | `/api/v1/auth/register` | 自助注册：`{username, password, email, email_code, phone, phone_code, slug?, name?, invite_code?}`；邮箱/手机号必填，在 B 端账号空间内唯一（与 A 端独立），验证码必填；组织名称留空为「无组织」，组织标识留空由用户名派生 |
 | POST | `/api/v1/auth/verification` | 发送邮箱/手机验证码（注册、找回密码、修改联系方式共用）：`{channel: "email"\|"phone", target}`；返回 `mode / target_masked / expires_in / delivered`；60 秒内重复请求返回 429 |
 | POST | `/api/v1/auth/recover` | 忘记密码：`{username, channel, target, code, new_password, tenant?}`；`stub` 模式任意验证码通过，`strict` 校验哈希/有效期/次数 |
 | PATCH | `/api/v1/auth/profile` | 修改昵称/头像/组织名称，或修改邮箱/手机号（改联系方式时必须带 `email_code` / `phone_code`）；需登录 + CSRF；组织名称仅所有者可改 |
@@ -421,6 +425,10 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 | GET | `/api/v1/auth/me` | 当前主体（含租户、角色、CSRF 令牌） |
 | POST | `/api/v1/auth/password` | `{current_password, new_password}`；需登录 + CSRF；成功后其他设备下线 |
 | POST | `/api/v1/auth/account/delete` | `{password}`；需登录 + CSRF；校验密码后注销当前账号并撤销其全部会话、清除 Cookie；组织最后一名所有者需先转让所有权 |
+
+`verification_mode` 返回**实际生效值**：测试模式关闭时，即使部署配置是 `stub`，
+这里也会返回 `strict`，验证码按真实哈希校验。测试模式关闭时 `/auth/register`
+不再赠送 365 天 SVIP 测试权益，新租户停在免费版。
 
 ### 成员管理（`/api/v1/admin/users`）
 
@@ -435,8 +443,19 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/v1/admin/subscription` | 当前权益、资产用量、套餐列表（含 `features.price_monthly` 月价与 `features.privileges` 特权清单）、可选时长、订阅历史 |
-| POST | `/api/v1/admin/subscription` | `{plan_code, duration_hours}`；同名套餐续费从原到期时间顺延，切换套餐立即替换 |
+| GET | `/api/v1/admin/subscription/quote` | `?plan_code=svip&duration_hours=720`；返回原价、升级抵扣与应付金额（不执行开通） |
+| POST | `/api/v1/admin/subscription` | `{plan_code, duration_hours}`；同名套餐续费在原记录上延长到期时间，切换套餐立即替换 |
 | POST | `/api/v1/admin/subscription/cancel` | 取消当前未到期订阅 |
+
+`quote` 字段：`months`（计费月数）、`list_price`（原价）、`credit`（旧套餐抵扣）、
+`payable`（应付）、`upgrade`（是否升级）、`current_plan_*` / `new_monthly_price`
+（对比信息）、`remaining_months` / `credit_months`（剩余与抵扣月数）。
+仅升级时抵扣，规则见 [PLATFORM.md](PLATFORM.md#四订阅权益版本与配额)。
+
+`GET /api/v1/admin/subscription` 额外返回 `test_mode: {enabled, default_enabled, source}`。
+测试模式关闭（正式服务）时，`POST /api/v1/admin/subscription` 与
+`/api/v1/admin/subscription/cancel` 返回 403 `feature_disabled`，提示联系平台运营；
+A 端 `/root/.../tenants/{id}/subscription` 不受影响。
 
 新增受保护资产时若超出套餐配额，返回 `quota_exceeded`（403），`detail` 含
 `plan_code / limit / used`。
@@ -453,7 +472,7 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 | --- | --- | --- |
 | GET | `/root/api/v1/platform/auth/status` | A 端是否可用、是否已登录、`registration_enabled / registration_requires_token / verification_mode` |
 | POST | `/root/api/v1/platform/auth/login` | `{username, password}`；`username` 可填用户名/邮箱/手机号；只接受平台租户成员；Cookie `Path=/root` |
-| POST | `/root/api/v1/platform/auth/register` | `{username, password, email, email_code, phone, phone_code, token?}`；默认开放，新账号固定为只读分析员；联系方式在 A 端账号空间内唯一（与 B 端独立）；配置令牌后必须携带 |
+| POST | `/root/api/v1/platform/auth/register` | `{username, password, email, email_code, phone, phone_code, token?}`；默认开放，新账号创建为 `OWNER` 并拥有完整平台权限；联系方式在 A 端账号空间内唯一（与 B 端独立）；配置令牌后必须携带 |
 | POST | `/root/api/v1/platform/auth/verification` | 发送平台账号邮箱/手机验证码（注册、找回、改联系方式共用）：`{channel, target}` |
 | POST | `/root/api/v1/platform/auth/recover` | `{username, channel, target, code, new_password}`；平台账号找回密码 |
 | PATCH | `/root/api/v1/platform/auth/profile` | 修改平台昵称/头像/组织名称，或修改邮箱/手机号（改联系方式时必须带验证码）；需平台 CSRF |
@@ -468,6 +487,8 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 | PATCH | `/root/api/v1/platform/tenants/{id}` | 修改名称/状态/会话上限/默认套餐 |
 | POST | `/root/api/v1/platform/tenants/{id}/subscription` | `{plan_code, duration_hours}` |
 | POST | `/root/api/v1/platform/tenants/{id}/subscription/cancel` | 取消订阅 |
+| GET | `/root/api/v1/platform/settings/test-mode` | 当前服务形态、默认值、来源与实际验证码模式 |
+| PATCH | `/root/api/v1/platform/settings/test-mode` | `{enabled?, default_enabled?}`；至少提供一个，正式服务为 `enabled=false` |
 | POST | `/root/api/v1/platform/tenants/{id}/overrides` | `{key:"quota.assets", value, effective_from?, expires_at?}` |
 | PATCH | `/root/api/v1/platform/tenants/{id}/users/{uid}` | 修改企业成员（角色/状态/资料/重置密码/会话上限） |
 | GET | `/root/api/v1/platform/plans` | 套餐列表（含内部套餐与当前生效权益） |
@@ -477,8 +498,8 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 | PATCH | `/root/api/v1/platform/announcements/{id}` | 修改公告 |
 | DELETE | `/root/api/v1/platform/announcements/{id}` | 删除公告 |
 
-A 端写操作要求平台登录 + 平台 CSRF；其中公告发布对只读 `ANALYST` 开放
-（发布是日常工作），修改与删除仍要求 `OWNER`。时间参数接受带时区的 ISO 8601，
+A 端写操作要求平台登录 + 平台 CSRF；平台租户内所有账号均拥有完整权限
+（启动时历史 `ANALYST` 会幂等提升为 `OWNER`）。时间参数接受带时区的 ISO 8601，
 服务端统一转为 UTC 存储。
 
 详见 [PLATFORM.md](PLATFORM.md)。

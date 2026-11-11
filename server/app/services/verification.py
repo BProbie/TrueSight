@@ -105,17 +105,27 @@ class VerificationService:
         settings: Settings,
         clock: Callable[[], float] = time.monotonic,
         sender: Callable[[VerificationChannel, str, str], None] | None = None,
+        test_mode_enabled: Callable[[], bool] | None = None,
     ) -> None:
         self._settings = settings
         self._clock = clock
         self._sender = sender
+        # 测试模式关闭时，即使部署配置仍是 stub，也必须真正校验验证码。
+        # 用回调而不是布尔值，保证 A 端切换后立即生效。
+        self._test_mode_enabled = test_mode_enabled or (lambda: True)
         self._records: dict[tuple[str, str], _CodeRecord] = {}
         self._last_sent: dict[tuple[str, str], float] = {}
         self._lock = threading.Lock()
 
     @property
     def stub(self) -> bool:
-        return self._settings.auth.verification_mode == "stub"
+        """当前是否处于「任意验证码通过」的演示模式。"""
+        return self._settings.auth.verification_mode == "stub" and self._test_mode_enabled()
+
+    @property
+    def mode(self) -> str:
+        """实际生效的验证码模式（测试模式关闭时 stub 会被强制提升为 strict）。"""
+        return "stub" if self.stub else "strict"
 
     def request_code(self, channel: str, target: str) -> dict[str, Any]:
         """生成/发送验证码。
@@ -183,7 +193,7 @@ class VerificationService:
             "channel": parsed.value,
             "target_masked": mask_target(parsed, normalized),
             "expires_in": self._settings.auth.verification_code_ttl_seconds,
-            "mode": self._settings.auth.verification_mode,
+            "mode": self.mode,
             "delivered": delivered,
         }
 

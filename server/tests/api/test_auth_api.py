@@ -337,7 +337,70 @@ def test_registration_derives_org_defaults(
         assert response.status_code == 200, response.text
         tenant = response.json()["user"]["tenant"]
         assert tenant["slug"] == "owner"
-        assert "owner" in tenant["name"]
+        assert tenant["name"] == "无组织"
+
+
+def test_registration_errors_are_specific(
+    tmp_path: Path, build_client: Callable[..., TestClient]
+) -> None:
+    settings = _settings(tmp_path, require_login=True, allow_registration=True)
+    with build_client(settings_override=settings) as client:
+        assert client.post("/api/v1/auth/register", json=_register_payload()).status_code == 200
+        client.post("/api/v1/auth/logout")
+
+        duplicate_email = client.post(
+            "/api/v1/auth/register",
+            json=_register_payload(
+                slug="acme3",
+                username="betaowner",
+                email="owner@example.com",
+                phone="13800138003",
+            ),
+        )
+        assert duplicate_email.status_code == 409
+        assert duplicate_email.json()["error"]["message"] == "邮箱已被绑定"
+
+        duplicate_phone = client.post(
+            "/api/v1/auth/register",
+            json=_register_payload(
+                slug="acme4",
+                username="gammaowner",
+                email="gamma@example.com",
+                phone="13800138000",
+            ),
+        )
+        assert duplicate_phone.status_code == 409
+        assert duplicate_phone.json()["error"]["message"] == "手机号已被绑定"
+
+
+def test_registration_validation_message_names_the_field(
+    tmp_path: Path, build_client: Callable[..., TestClient]
+) -> None:
+    settings = _settings(tmp_path, require_login=True, allow_registration=True)
+    with build_client(settings_override=settings) as client:
+        response = client.post("/api/v1/auth/register", json=_register_payload(password="123"))
+
+        assert response.status_code == 422
+        assert response.json()["error"]["message"] == "密码长度不足"
+
+
+def test_formal_service_gives_new_tenant_no_trial(
+    tmp_path: Path, build_client: Callable[..., TestClient]
+) -> None:
+    """正式服务不赠送付费套餐：注册后应停在免费版，而不是 365 天 SVIP。"""
+    settings = _settings(tmp_path, require_login=True, allow_registration=True)
+    with build_client(settings_override=settings) as client:
+        context = client.app.state.context
+        context.test_mode.update(enabled=False, actor="test")
+        # 正式服务下验证码走 strict；这里直接放行校验，聚焦「是否赠送试用套餐」。
+        context.accounts._verification.verify_code = lambda *args, **kwargs: True
+
+        registered = client.post("/api/v1/auth/register", json=_register_payload())
+        assert registered.status_code == 200, registered.text
+
+        overview = client.get("/api/v1/admin/subscription").json()
+        assert overview["entitlements"]["plan_code"] == "free"
+        assert overview["history"] == []
 
 
 def test_login_accepts_email_and_phone(

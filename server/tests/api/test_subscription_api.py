@@ -59,7 +59,7 @@ def test_overview_lists_plans_and_entitlements(open_client: TestClient) -> None:
     assert payload["entitlements"]["plan_code"] == "internal"
     assert payload["entitlements"]["unlimited"] is True
     assert [plan["code"] for plan in payload["plans"]] == ["free", "vip", "svip"]
-    assert payload["default_durations"] == [720, 2160, 8640]
+    assert payload["default_durations"] == [720, 2160, 8760]
 
 
 def test_subscribe_and_cancel(open_client: TestClient) -> None:
@@ -76,6 +76,45 @@ def test_subscribe_and_cancel(open_client: TestClient) -> None:
     assert cancelled.json()["entitlements"]["entitlements"]["plan_code"] == "internal"
 
 
+def test_renewing_same_plan_twice_keeps_current_plan(open_client: TestClient) -> None:
+    """回归：连续两次开通同一套餐后，当前套餐不能错误回落到免费版。"""
+    for _ in range(2):
+        response = open_client.post(
+            "/api/v1/admin/subscription",
+            json={"plan_code": "vip", "duration_hours": 720},
+        )
+        assert response.status_code == 200, response.text
+
+    overview = open_client.get("/api/v1/admin/subscription").json()
+    assert overview["entitlements"]["plan_code"] == "vip"
+    assert overview["entitlements"]["plan_name"] == "VIP"
+
+
+def test_upgrade_quote_credits_remaining_months(open_client: TestClient) -> None:
+    open_client.post(
+        "/api/v1/admin/subscription",
+        json={"plan_code": "vip", "duration_hours": 1440},
+    )
+
+    one_month = open_client.get(
+        "/api/v1/admin/subscription/quote",
+        params={"plan_code": "svip", "duration_hours": 720},
+    )
+    assert one_month.status_code == 200, one_month.text
+    assert one_month.json()["payable"] == 100
+    assert one_month.json()["credit"] == 99
+    assert one_month.json()["credit_months"] == 1
+
+    three_months = open_client.get(
+        "/api/v1/admin/subscription/quote",
+        params={"plan_code": "svip", "duration_hours": 2160},
+    )
+    assert three_months.status_code == 200, three_months.text
+    assert three_months.json()["payable"] == 399
+    assert three_months.json()["credit"] == 198
+    assert three_months.json()["credit_months"] == 2
+
+
 def test_invalid_plan_returns_404(open_client: TestClient) -> None:
     response = open_client.post(
         "/api/v1/admin/subscription",
@@ -84,6 +123,43 @@ def test_invalid_plan_returns_404(open_client: TestClient) -> None:
 
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "not_found"
+
+
+def test_formal_service_blocks_self_service_changes(open_client: TestClient) -> None:
+    """正式服务没有在线支付，自助开通/降级/取消都必须明确拒绝。"""
+    context = open_client.app.state.context
+    context.test_mode.update(enabled=False, actor="test")
+
+    overview = open_client.get("/api/v1/admin/subscription").json()
+    assert overview["test_mode"] == {
+        "enabled": False,
+        "default_enabled": True,
+        "source": "explicit",
+    }
+
+    blocked = open_client.post(
+        "/api/v1/admin/subscription",
+        json={"plan_code": "vip", "duration_hours": 720},
+    )
+    assert blocked.status_code == 403
+    assert blocked.json()["error"]["code"] == "feature_disabled"
+    assert "平台运营" in blocked.json()["error"]["message"]
+
+    cancelled = open_client.post("/api/v1/admin/subscription/cancel")
+    assert cancelled.status_code == 403
+    assert "平台运营" in cancelled.json()["error"]["message"]
+
+
+def test_status_reports_effective_verification_mode_after_switch(
+    open_client: TestClient,
+) -> None:
+    """测试模式关闭后，状态接口必须告诉前端当前是 strict，而不是配置里的 stub。"""
+    context = open_client.app.state.context
+    assert open_client.get("/api/v1/auth/status").json()["verification_mode"] == "stub"
+
+    context.test_mode.update(enabled=False, actor="test")
+    status = open_client.get("/api/v1/auth/status").json()
+    assert status["verification_mode"] == "strict"
 
 
 def test_login_required_when_enabled(

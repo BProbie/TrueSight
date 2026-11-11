@@ -54,6 +54,7 @@ from app.services.plans import EntitlementService
 from app.services.report import ReportService
 from app.services.settings_store import SettingsStore
 from app.services.tenancy import TenantRegistry
+from app.services.test_mode import ServiceModeService
 from app.utils.ssrf import SsrfGuard
 
 if TYPE_CHECKING:
@@ -99,6 +100,8 @@ class AppContext:
     tenants: TenantRegistry
     #: 套餐、订阅与配额裁决（B 端 VIP/SVIP）。
     entitlements: EntitlementService
+    #: 测试模式 / 正式服务开关（A 端维护；验证码与自助开通据此收紧）。
+    test_mode: ServiceModeService
     #: A 端平台管理（仅 ``internal`` 构建装配；business 构建为 ``None``）。
     platform: PlatformService | None = None
     #: 报告生成链（大模型优先、规则模板兜底）。
@@ -217,7 +220,9 @@ def build_context(
         abuse=abuse,
     )
     settings_store = SettingsStore(settings=settings, database=database)
-    accounts = AccountService(settings=settings, database=database)
+    # 测试模式先于账号服务构造：验证码校验需要读取该开关。
+    test_mode = ServiceModeService(database=database)
+    accounts = AccountService(settings=settings, database=database, test_mode=test_mode)
     tenants = TenantRegistry(database=database)
     entitlements = EntitlementService(database=database)
     intel = IntelService(database=database, settings=settings)
@@ -278,6 +283,7 @@ def build_context(
         accounts=accounts,
         tenants=tenants,
         entitlements=entitlements,
+        test_mode=test_mode,
         platform=platform_service,
         tasks=tasks,
         scheduler=scheduler,

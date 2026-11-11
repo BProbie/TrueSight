@@ -21,7 +21,12 @@ from typing import Any
 from fastapi import APIRouter, Request
 
 from app.api.deps import ContextDep, OptionalPrincipalDep
-from app.core.errors import AuthenticationError, CsrfInvalidError, ForbiddenError
+from app.core.errors import (
+    AuthenticationError,
+    CsrfInvalidError,
+    FeatureDisabledError,
+    ForbiddenError,
+)
 from app.core.logging import get_logger, log_event
 from app.db.enums import UserRole
 from app.schemas.subscription import SubscribeRequest
@@ -61,7 +66,25 @@ async def subscription_overview(
     payload["history"] = context.entitlements.subscription_history(tenant_id)
     payload["authenticated"] = principal is not None
     payload["can_manage"] = principal is None or principal.has_role(UserRole.OWNER)
+    payload["test_mode"] = context.test_mode.state().as_dict()
     return payload
+
+
+@router.get("/api/v1/admin/subscription/quote", summary="升级应付金额")
+async def subscription_quote(
+    plan_code: str,
+    duration_hours: int,
+    request: Request,
+    context: ContextDep,
+    principal: OptionalPrincipalDep,
+) -> dict[str, Any]:
+    """计算目标套餐的原价、旧套餐抵扣与应付金额（不执行开通）。"""
+    tenant_id = _activate(request, context, principal, write=False)
+    return context.entitlements.quote_upgrade(
+        tenant_id,
+        plan_code,
+        duration_hours=duration_hours,
+    )
 
 
 @router.post("/api/v1/admin/subscription", summary="开通或续期套餐")
@@ -71,8 +94,14 @@ async def subscribe(
     context: ContextDep,
     principal: OptionalPrincipalDep,
 ) -> dict[str, Any]:
-    """开通/续期套餐；同名套餐续费从原到期时间顺延。"""
+    """开通/续期套餐；同名套餐续费从原到期时间顺延。
+
+    正式服务（测试模式关闭）下不开放自助开通：本期没有支付与对账流程，
+    允许调用即等于「免费获得 VIP」，因此明确拒绝并引导联系平台运营。
+    """
     tenant_id = _activate(request, context, principal, write=True)
+    if not context.test_mode.is_enabled():
+        raise FeatureDisabledError("正式服务未接入在线支付，请联系平台运营开通或续期订阅")
     actor = principal.username if principal is not None else "local-admin"
     record = context.entitlements.subscribe(
         tenant_id,
@@ -99,8 +128,13 @@ async def cancel_subscription(
     context: ContextDep,
     principal: OptionalPrincipalDep,
 ) -> dict[str, Any]:
-    """立即取消未到期订阅（回落到租户默认套餐/免费版）。"""
+    """立即取消未到期订阅（回落到租户默认套餐/免费版）。
+
+    正式服务下取消同样属于计费变更，需由平台运营按合同流程处理。
+    """
     tenant_id = _activate(request, context, principal, write=True)
+    if not context.test_mode.is_enabled():
+        raise FeatureDisabledError("正式服务请联系平台运营取消订阅")
     actor = principal.username if principal is not None else "local-admin"
     cancelled = context.entitlements.cancel_subscription(tenant_id, actor=actor)
     log_event(

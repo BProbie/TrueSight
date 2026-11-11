@@ -58,6 +58,10 @@ class TrueSightError(Exception):
     code: ErrorCode = ErrorCode.INTERNAL_ERROR
     http_status: int = 500
     retryable: bool = False
+    #: ``message`` 是否可直接返回给调用方。输入类/冲突类错误的消息由业务层
+    #: 用中文明确写出（如「账号已被注册」），可以直接展示；其余错误仍只返回
+    #: 保守的 ``public_message``，避免泄露内部路径、主机名或堆栈。
+    expose_message: bool = False
     public_message: str = "服务暂时不可用，请稍后重试。"
 
     def __init__(
@@ -85,7 +89,9 @@ class TrueSightError(Exception):
         """
         payload: dict[str, Any] = {
             "code": self.code.value,
-            "message": self.message if expose_internal else self.public_message,
+            "message": (
+                self.message if (expose_internal or self.expose_message) else self.public_message
+            ),
         }
         if expose_internal and self.detail:
             payload["detail"] = self.detail
@@ -113,6 +119,7 @@ class InputError(TrueSightError):
 
     code = ErrorCode.INVALID_INPUT
     http_status = 400
+    expose_message = True
     public_message = "请求参数不合法。"
 
 
@@ -136,6 +143,7 @@ class ConflictError(TrueSightError):
 
     code = ErrorCode.CONFLICT
     http_status = 409
+    expose_message = True
     public_message = "资源状态冲突，请刷新后重试。"
 
 
@@ -144,6 +152,8 @@ class FeatureDisabledError(TrueSightError):
 
     code = ErrorCode.FEATURE_DISABLED
     http_status = 403
+    # 消息都是内部编写的业务原因（如「正式服务请…」），直接展示才能指导下一步。
+    expose_message = True
     public_message = "该功能当前未启用。"
 
 
