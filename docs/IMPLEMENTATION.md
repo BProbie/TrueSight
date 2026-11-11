@@ -276,6 +276,10 @@ source  = "explicit" | "default"
 * `stub`：目标格式合法即通过，不发信、不回显验证码；界面必须明确提示「任意验证码可用」；
 * `strict`：比对 SHA-256 哈希、有效期与尝试次数，一次性消费，防重放。
 
+共享前端组件 `useVerificationCodes` 会根据返回的 `mode` 与 `delivered` 显示三种提示：
+演示模式（不会真正发送）、strict 已送达、strict 未送达（请联系管理员检查渠道）。
+不能把「没发出去」统一显示成「已发送」，否则用户会一直空等。
+
 测试模式关闭时，`stub` 属性直接返回 `False`，即**配置仍是 stub 也按 strict 运行**。
 这不是为了「偷偷改配置」，而是为了让正式服务不会因为漏改环境变量而放行空验证码。
 
@@ -335,7 +339,7 @@ A 端设置页在「正式服务 + 配置 stub」时给出醒目告警，运维�
 | Windows PowerShell 脚本中文乱码/语法错 | `.ps1` 去掉 BOM 后被按 ANSI 解码 | 所有 `.ps1` 保留 UTF-8 BOM | 脚本启动验收 |
 | `vite build` 报 JSON 解析错误 | `*.json` 被加了 UTF-8 BOM | JSON 一律无 BOM | 前端构建门禁 |
 | 验证码明文出现在日志/响应 | 调试时顺手打印 | 日志只记脱敏目标；验证码不可读回 | 架构 AST 测试 + 代码评审 |
-| 「验证码已发送」但用户没收到 | `stub` 模式不会真正发送 | 界面明确提示任意验证码可用；正式服务强制 strict 并告警 | `test_formal_service_forces_strict_even_if_configured_stub` |
+| 「验证码已发送」但用户没收到 | `stub` 不真正发送；strict 缺发送渠道时 `delivered=false` | 共享组件按 `mode`/`delivered` 分三种提示：演示模式/已送达/未能发送；正式服务强制 strict 并告警 | `test_formal_service_forces_strict_even_if_configured_stub` |
 
 ---
 

@@ -206,9 +206,10 @@ SVIP 可以随手降级、验证码随便填」这类只适合测试的行为。
 
 **验证码的边界**：正式服务只保证「不再放行任意验证码」，并不等于「已经能发验证码」。
 如果部署仍是 `stub` 且没有接入邮件/短信发送渠道，注册与找回会因为收不到真实验证码
-而无法完成。A 端设置页会在这个组合下给出醒目告警；生产部署必须配置
-`TRUESIGHT_AUTH__VERIFICATION_MODE=strict` 并注入真实发送渠道（见
-[HARDENING.md](HARDENING.md)）。
+而无法完成。A 端设置页会在这个组合下给出醒目告警，启动日志也会打印同样的提示；
+生产部署必须配置 `TRUESIGHT_AUTH__VERIFICATION_MODE=strict` 并注入真实发送渠道（见
+[HARDENING.md](HARDENING.md)）。前端请求验证码时会区分三种结果：stub 明确提示不会发送、
+strict 已送达提示查收、strict 未送达提示联系管理员，不会再把「没发出去」显示成「已发送」。
 
 状态缓存在进程内：A 端切换后立即对当前进程生效，重启时由
 `ServiceModeService.load()` 从 `settings` 表恢复；本项目按单进程部署设计，

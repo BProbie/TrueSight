@@ -197,6 +197,7 @@ interface TestModeState {
 
 const testMode = ref<TestModeState | null>(null);
 const testModeSaving = ref(false);
+const testModeError = ref('');
 
 const loggedIn = computed(() => user.value !== null);
 const isOwner = computed(() => user.value?.role === 'owner');
@@ -446,18 +447,16 @@ async function logout(): Promise<void> {
 async function loadAll(): Promise<void> {
   error.value = '';
   try {
-    const [summary, tenantList, planList, announcementList, mode] = await Promise.all([
+    const [summary, tenantList, planList, announcementList] = await Promise.all([
       platformApi.get<NonNullable<typeof overview.value>>('/platform/overview'),
       platformApi.get<{ items: TenantRow[] }>('/platform/tenants'),
       platformApi.get<{ items: PlanRow[] }>('/platform/plans'),
       platformApi.get<{ items: AnnouncementRow[] }>('/platform/announcements'),
-      platformApi.get<TestModeState>('/platform/settings/test-mode'),
     ]);
     overview.value = summary;
     tenants.value = tenantList.items;
     plans.value = planList.items;
     announcements.value = announcementList.items;
-    testMode.value = mode;
     for (const tenant of tenants.value) {
       quotaDrafts[tenant.id] = tenant.entitlements.quota_assets;
     }
@@ -468,6 +467,18 @@ async function loadAll(): Promise<void> {
     }
   } catch (caught) {
     error.value = messageOf(caught, '读取平台数据失败');
+  }
+  // 服务形态是独立设置：读取失败只影响「设置」页，不该让总览/租户一起空白。
+  await loadTestMode();
+}
+
+async function loadTestMode(): Promise<void> {
+  testModeError.value = '';
+  try {
+    testMode.value = await platformApi.get<TestModeState>('/platform/settings/test-mode');
+  } catch (caught) {
+    testMode.value = null;
+    testModeError.value = messageOf(caught, '无法读取服务形态，请刷新重试');
   }
 }
 
@@ -512,6 +523,17 @@ async function cancelSubscription(tenant: TenantRow): Promise<void> {
 /** 切换服务形态；两个开关分别对应「默认值」与「当前值」。 */
 async function updateTestMode(patch: { enabled?: boolean; default_enabled?: boolean }): Promise<void> {
   if (testModeSaving.value) return;
+  const before = testMode.value;
+  // 当前模式若仍跟随默认值，关掉「默认开启」同样会立即切到正式服务，必须确认。
+  const turnsOff =
+    patch.enabled === false ||
+    (patch.default_enabled === false && before?.source === 'default');
+  if (turnsOff && before?.enabled) {
+    const confirmed = globalThis.confirm(
+      '关闭测试模式后，B 端将无法自助开通、续期或降级套餐，验证码也会强制真实校验。确定切换为正式服务？',
+    );
+    if (!confirmed) return;
+  }
   testModeSaving.value = true;
   error.value = '';
   notice.value = '';
@@ -520,12 +542,11 @@ async function updateTestMode(patch: { enabled?: boolean; default_enabled?: bool
       '/platform/settings/test-mode',
       patch,
     );
-    notice.value =
-      'enabled' in patch
-        ? testMode.value.enabled
-          ? '已切换为测试服务'
-          : '已切换为正式服务'
-        : '默认服务形态已更新';
+    if (before?.enabled !== testMode.value.enabled) {
+      notice.value = testMode.value.enabled ? '已切换为测试服务' : '已切换为正式服务';
+    } else {
+      notice.value = '默认服务形态已更新';
+    }
   } catch (caught) {
     error.value = messageOf(caught, '保存服务形态失败');
   } finally {
@@ -1535,7 +1556,11 @@ onUnmounted(() => {
           </span>
         </div>
 
-        <p v-if="!testMode" class="empty">正在读取服务形态…</p>
+        <div v-if="testModeError" class="mode-alert">
+          <span>{{ testModeError }}</span>
+          <button class="ghost small" type="button" @click="loadTestMode">重试</button>
+        </div>
+        <p v-else-if="!testMode" class="empty">正在读取服务形态…</p>
         <template v-else>
           <p class="muted small mode-summary">
             当前模式来源：{{ testMode.source === 'explicit' ? '手动设置' : '部署默认值' }}；
@@ -1549,7 +1574,7 @@ onUnmounted(() => {
                 <h4>默认开启测试模式</h4>
                 <p class="muted small">
                   只影响「尚未手动选择」时的初始形态；不会覆盖已经显式设置的当前模式。
-                  新部署默认开启，重置或首次启动时回到这个值。
+                  首次启动且未手动设置时采用这个值。
                 </p>
               </div>
               <button
@@ -2478,6 +2503,10 @@ onUnmounted(() => {
   color: var(--text);
   font-size: 0.84rem;
   line-height: 1.7;
+}
+
+.mode-alert .ghost {
+  margin-left: 8px;
 }
 
 .muted {

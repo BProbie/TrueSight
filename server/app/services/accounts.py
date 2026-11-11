@@ -355,7 +355,7 @@ class AccountService:
         slug: str,
         name: str,
         *,
-        plan_code: str = "trial",
+        plan_code: str = "free",
         allow_reserved: bool = True,
     ) -> dict[str, Any]:
         """幂等地确保某个租户存在（平台租户、默认租户共用）。
@@ -561,7 +561,10 @@ class AccountService:
                 slug=normalized_slug,
                 name=name.strip()[:128],
                 status=TenantStatus.ACTIVE,
-                plan_code="trial",
+                # 免费版是真实存在的套餐代码；测试权益由 grant_trial 另建订阅，
+                # 不再把 "trial" 写进 tenants.plan_code（否则试用到期后会留下
+                # 一个无法解析的套餐代码）。
+                plan_code="free",
             )
             session.add(tenant)
             session.flush()

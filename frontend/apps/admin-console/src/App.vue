@@ -103,9 +103,24 @@ type AuthScreen = 'setup' | 'login' | 'register' | 'recover';
 
 const TENANT_STORAGE_KEY = 'truesight.admin.lastTenant';
 
+/**
+ * 组织标识只做「当前标签页」的记忆，不再长期写入 localStorage。
+ *
+ * 旧版本把上次登录/注册的组织标识永久存在 localStorage，退出后既不清理输入框，
+ * 也不会校验组织是否仍然存在；换账号或删掉测试组织后，登录页就会残留
+ * 「testasdf」这类过期值。这里同时清掉旧键，避免历史残留继续出现。
+ */
+function clearLegacyTenant(): void {
+  try {
+    globalThis.localStorage?.removeItem(TENANT_STORAGE_KEY);
+  } catch {
+    // 浏览器禁用存储时忽略即可。
+  }
+}
+
 function rememberedTenant(): string {
   try {
-    return globalThis.localStorage?.getItem(TENANT_STORAGE_KEY) ?? '';
+    return globalThis.sessionStorage?.getItem(TENANT_STORAGE_KEY) ?? '';
   } catch {
     return '';
   }
@@ -113,11 +128,25 @@ function rememberedTenant(): string {
 
 function rememberTenant(slug: string): void {
   try {
-    if (slug) globalThis.localStorage?.setItem(TENANT_STORAGE_KEY, slug);
+    if (slug) {
+      globalThis.sessionStorage?.setItem(TENANT_STORAGE_KEY, slug);
+    } else {
+      globalThis.sessionStorage?.removeItem(TENANT_STORAGE_KEY);
+    }
   } catch {
     // 存不住不影响登录。
   }
 }
+
+function forgetTenant(): void {
+  try {
+    globalThis.sessionStorage?.removeItem(TENANT_STORAGE_KEY);
+  } catch {
+    // 浏览器禁用存储时忽略即可。
+  }
+}
+
+clearLegacyTenant();
 
 const auth = ref<AuthStatus | null>(null);
 const authLoading = ref(true);
@@ -286,7 +315,7 @@ async function submitRegister(): Promise<void> {
       invite_code: registerForm.invite.trim(),
     });
     authForm.tenant = registerForm.slug.trim().toLowerCase();
-    if (authForm.tenant) rememberTenant(authForm.tenant);
+    rememberTenant(authForm.tenant);
     registerForm.password = '';
     await loadAuth();
     if (authMode.value === 'ready') {
@@ -387,6 +416,9 @@ async function logout(): Promise<void> {
   }
   setCsrfToken(null);
   announcements.value = [];
+  // 退出后回到干净的登录页：不保留上一个账号的组织标识。
+  forgetTenant();
+  authForm.tenant = '';
   authScreen.value = 'login';
   await loadAuth();
 }
@@ -638,7 +670,7 @@ function goHome() {
       <p class="auth-hint">
         {{
           authPanel === 'setup'
-            ? '首次启动：创建组织所有者账号后即可进入管理后台。密码至少 10 位，且不能包含用户名。'
+            ? '创建所有者账号；密码至少 10 位且不能包含用户名。'
             : authPanel === 'register'
               ? '邮箱与手机号需验证。'
               : authPanel === 'recover'
@@ -742,6 +774,7 @@ function goHome() {
             <input
               v-model="authForm.tenant"
               type="text"
+              autocomplete="off"
               maxlength="64"
               placeholder="同名账号分布在多个组织时填写"
             />
@@ -875,6 +908,7 @@ function goHome() {
             <input
               v-model="registerForm.slug"
               type="text"
+              autocomplete="off"
               maxlength="64"
               placeholder="小写字母、数字与连字符；留空则用用户名派生"
             />
@@ -906,6 +940,7 @@ function goHome() {
           <input
             v-model="recoverForm.tenant"
             type="text"
+            autocomplete="off"
             maxlength="64"
             placeholder="注册时填写的组织标识"
           />

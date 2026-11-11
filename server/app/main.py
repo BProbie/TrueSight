@@ -175,7 +175,16 @@ def create_app(
             effective_context.database.create_all()
             # 服务形态（测试/正式）影响验证码与自助开通，建表后立即恢复，
             # 避免重启后又回到默认值、悄悄把正式服务变回测试服务。
-            effective_context.test_mode.load()
+            mode_state = effective_context.test_mode.load()
+            if not mode_state.enabled and effective_settings.auth.verification_mode == "stub":
+                # 正式服务 + stub 且无发送渠道时，注册与找回会全部失败；
+                # 启动日志必须明确说出来，不能等用户试了才发现。
+                log_event(
+                    logger,
+                    30,
+                    "正式服务仍使用 stub 验证码，注册与找回将无法完成",
+                    hint="配置 TRUESIGHT_AUTH__VERIFICATION_MODE=strict 并接入邮件/短信发送渠道",
+                )
             # 账号体系依赖默认租户：建表后立即确保存在，后续所有登录/会话
             # 都能拿到稳定的租户边界（单机部署即「默认租户」）。
             effective_context.accounts.ensure_default_tenant()

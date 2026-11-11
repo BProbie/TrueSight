@@ -360,6 +360,7 @@ def test_registration_creates_isolated_tenant(
         phone_code="000000",
     )
     assert tenant["slug"] == "acme"
+    assert tenant["plan_code"] == "free"  # 测试权益由订阅提供，租户默认值必须是真实套餐
     assert owner_user["role"] == "owner"
 
     with pytest.raises(ConflictError):

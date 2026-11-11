@@ -309,7 +309,7 @@ void load();
 
       <div v-if="quote" class="quote-strip">
         <div class="quote-main">
-          <span class="muted-text">应付金额</span>
+          <span class="muted-text">{{ testModeEnabled ? '应付金额' : '参考金额' }}</span>
           <strong>{{ quote.list_price > 0 ? `¥${quote.payable}` : '免费' }}</strong>
         </div>
         <p class="quote-detail">
@@ -318,6 +318,7 @@ void load();
             ；已抵扣 {{ quote.current_plan_name }} 剩余 {{ quote.credit_months }} 个月
             ¥{{ quote.credit }}
           </template>
+          <template v-if="!testModeEnabled">；正式服务请按此金额与平台运营线下办理。</template>
         </p>
       </div>
       <p v-else-if="quoteLoading" class="empty">正在计算应付金额…</p>

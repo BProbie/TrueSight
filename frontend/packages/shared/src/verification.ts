@@ -58,9 +58,15 @@ export function useVerificationCodes(
         state.cooldown = Math.max(0, state.cooldown - 1);
         if (state.cooldown === 0) globalThis.clearInterval(timers[name]);
       }, 1000);
+      // 不能把「演示模式」或「没有发送渠道」说成「已发送」：用户会一直等一条
+      // 永远不会到的验证码。stub 明确告知任意验证码可用；strict 但未送达时
+      // 引导联系管理员，避免在正式服务里误以为是网络延迟。
+      if (payload.mode === 'stub') {
+        return `演示模式：不会真正发送，任意验证码可通过（${payload.target_masked}）`;
+      }
       return payload.delivered
         ? `验证码已发送至 ${payload.target_masked}`
-        : '验证码已发送，请查收';
+        : `验证码未能发送到 ${payload.target_masked}，请联系管理员检查发送渠道`;
     } finally {
       state.sending = false;
     }

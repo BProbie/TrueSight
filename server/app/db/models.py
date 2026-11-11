@@ -334,7 +334,7 @@ class Tenant(Base, TimestampMixin):
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     status: Mapped[TenantStatus] = str_enum(TenantStatus, default=TenantStatus.ACTIVE, index=True)
     #: 当前套餐代码（模块 8 接入套餐与订阅后才有实际权益含义）。
-    plan_code: Mapped[str] = mapped_column(String(32), default="trial", index=True)
+    plan_code: Mapped[str] = mapped_column(String(32), default="free", index=True)
     #: 套餐到期时间；为空表示不限期（自建/内部部署）。
     plan_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     #: 该租户单账号允许的会话数；为空时使用全局默认（A 端可按企业调整）。
