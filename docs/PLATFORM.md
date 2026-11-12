@@ -70,15 +70,17 @@
 服务端要求它与会话中的令牌常量时间相等。跨站表单读不到该请求头，因此即使浏览器
 自动带上 Cookie，也构造不出成功的写请求。
 
-### 3.4 首次初始化、注册与找回密码
+### 3.4 首次使用、注册与找回密码
 
-* 内部构建：`/api/v1/auth/setup` 可在无账号时创建默认租户 owner，只允许一次；
-* 企业构建：默认**禁止网页初始化**（`setup_allowed=false`）。交付前由部署者预置账号，
-  或临时设置 `TRUESIGHT_AUTH__ALLOW_BOOTSTRAP=true`，初始化后立即改回；
+* 管理后台**不再展示初始化入口**：首次打开 `/admin` 且没有任何账号时，若注册开放，
+  直接停在「注册」标签；登录、注册、找回密码共用一张卡片；
+* 后端仍保留 `POST /api/v1/auth/setup`，供部署脚本或受控初始化使用（只允许无账号时
+  执行一次）；企业构建默认 `setup_allowed=false`，需要时临时设置
+  `TRUESIGHT_AUTH__ALLOW_BOOTSTRAP=true`，初始化后立即改回；
 * 企业注册：登录页可注册新租户；默认开启（`auth.allow_registration`），受可选邀请码
-  控制，按客户端指纹限流，注册成功获得测试套餐。注册必须填写邮箱与手机号并分别通过
-  验证码；两者在 **B 端账号空间内唯一**（A 端是独立空间，可重复），注册后可直接用于
-  登录。组织名称留空为「无组织」，组织标识留空由用户名派生；
+  控制，按客户端指纹限流，测试模式下注册成功获得测试套餐。注册必须填写邮箱与手机号并
+  分别通过验证码；两者在 **B 端账号空间内唯一**（A 端是独立空间，可重复），注册后可直接
+  用于登录。组织名称留空为「无组织」，组织标识留空由用户名派生；
 * **忘记密码走邮箱/手机验证码**：前端调用 `/api/v1/auth/verification` 获取验证码，
   再调用 `/api/v1/auth/recover` 重置密码。测试模式开启且配置为 `stub` 时——只要邮箱/手机
   格式合法，任意验证码通过；配置 `TRUESIGHT_AUTH__VERIFICATION_MODE=strict` 并接入发送
@@ -269,8 +271,8 @@ bash scripts/build-elf.sh --edition business
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| GET | `/api/v1/auth/status` | 是否需要初始化、是否已登录、构建版本 |
-| POST | `/api/v1/auth/setup` | 首次初始化（受构建与开关限制） |
+| GET | `/api/v1/auth/status` | 是否已具备账号（供前端决定默认落在登录/注册）、是否已登录、构建版本 |
+| POST | `/api/v1/auth/setup` | 受控初始化（接口保留；管理后台不再展示入口，受构建与开关限制） |
 | POST | `/api/v1/auth/register` | 自助注册（默认开启） |
 | POST | `/api/v1/auth/verification` | 发送找回密码验证码（邮箱/手机） |
 | POST | `/api/v1/auth/recover` | 验证码重置密码 |
@@ -305,8 +307,9 @@ bash scripts/build-elf.sh --edition business
 
 1. 升级数据库：`cd server; .\.venv\Scripts\alembic.exe upgrade head`；
 2. 启动时会幂等创建默认租户、默认套餐与（internal）平台租户；
-3. 内部构建首次启动后访问 `/admin` 完成初始化；
-4. 企业交付包需要预置企业 owner 账号（或临时开启 `allow_bootstrap` 完成初始化）；
+3. 内部构建首次启动后访问 `/admin`，没有账号时直接走「注册」；
+4. 企业交付包不展示初始化入口，建议由服务方预置企业 owner 账号，
+   或临时开启 `allow_bootstrap` 调用受控初始化接口；
 5. A 端管理员通过环境变量提供，**不要**把密码写进仓库或镜像层。
 
 ---

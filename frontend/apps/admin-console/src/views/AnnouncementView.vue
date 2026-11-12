@@ -7,7 +7,7 @@
  */
 import { onActivated, ref } from 'vue';
 
-import { api } from '@truesight/shared';
+import { api, formatDateTimeShort } from '@truesight/shared';
 
 interface Announcement {
   id: number;
@@ -88,7 +88,7 @@ void load();
             <strong>{{ item.title }}</strong>
             <span class="badge muted">{{ KIND_LABELS[item.kind] ?? item.kind }}</span>
           </div>
-          <span class="announcement-meta">{{ item.effective_from.slice(0, 10) }}</span>
+          <span class="announcement-meta">{{ formatDateTimeShort(item.effective_from) }}</span>
           <span class="chevron" :class="{ open: expanded.has(item.id) }" aria-hidden="true" />
         </button>
         <div v-if="expanded.has(item.id)" class="announcement-body">
@@ -203,6 +203,10 @@ void load();
   font-size: 0.86rem;
   line-height: 1.7;
   white-space: pre-wrap;
+  /* 公告正文上限 2 万字符：展开时限制高度并允许滚动，避免一条公告占满整页。 */
+  max-height: 40vh;
+  overflow-y: auto;
+  padding-right: 6px;
 }
 
 .error {

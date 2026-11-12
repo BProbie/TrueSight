@@ -349,7 +349,7 @@ def test_reset_restores_the_deployment_baseline(database: Database) -> None:
     views, reset_count = store.reset()
 
     assert settings.protection_level == 4  # 回到部署基线，而不是代码默认的 2
-    assert settings.schedule.forensics_seconds == 3600
+    assert settings.schedule.forensics_seconds == 60
     assert settings.features.goto_enabled is True
     assert all(view.source == "default" for view in views)
     assert reset_count == len(views)
@@ -409,7 +409,7 @@ def test_load_ignores_illegal_legacy_minute_values(database: Database) -> None:
 
     SettingsStore(settings=settings, database=database).load()
 
-    assert settings.schedule.forensics_seconds == 3600
+    assert settings.schedule.forensics_seconds == 60
     rows = {row.key: row.value for row in _setting_rows(database)}
     assert "schedule.forensics_minutes" not in rows
 

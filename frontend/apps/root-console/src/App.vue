@@ -2457,13 +2457,37 @@ onUnmounted(() => {
   transition:
     background 0.15s ease,
     color 0.15s ease,
-    border-color 0.15s ease;
+    border-color 0.15s ease,
+    transform 0.12s ease,
+    box-shadow 0.15s ease;
+}
+
+.mode-switch:hover:not(:disabled) {
+  border-color: var(--accent-border);
+  background: var(--panel-soft);
+  color: var(--accent);
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.mode-switch:active:not(:disabled) {
+  transform: translateY(0) scale(0.97);
+  box-shadow: none;
+}
+
+.mode-switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .mode-switch.on {
   border-color: var(--accent-border);
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.mode-switch.on:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 18%, var(--panel));
 }
 
 .mode-switch:disabled {

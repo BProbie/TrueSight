@@ -285,4 +285,4 @@ def test_healthz_reports_mode_and_level(seeded_client: TestClient) -> None:
     assert payload["status"] == "ok"
     assert payload["mode"] == "local"
     assert payload["protection_level"] == 2
-    assert payload["version"] == "1.1.1"
+    assert payload["version"] == "1.1.2"

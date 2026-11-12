@@ -96,6 +96,7 @@ npm run dev:admin      # 开发服务 5174（/api 代理到 8000）
 | 接口 | `app/api/public/`（公网）、`app/api/local/`（管理后台） |
 | 前端契约与客户端 | `frontend/packages/shared/src/` |
 | 前端页面 | `frontend/apps/*/src/views/` |
+| 公告横幅 / 公告页 | `frontend/apps/admin-console/src/App.vue`、`views/AnnouncementView.vue` |
 
 ## 五、改动的标准路径
 

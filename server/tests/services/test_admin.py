@@ -860,7 +860,7 @@ def test_reset_settings_restores_defaults_and_stops_the_scheduler(
 
     assert payload["reset"] == payload["total"] == len(admin.settings_view())
     assert admin._settings.protection_level == 2
-    assert admin._settings.schedule.forensics_seconds == 3600
+    assert admin._settings.schedule.forensics_seconds == 60
     assert admin._settings.schedule.enabled is False
     assert scheduler.shutdown_calls == 1
     assert "停止" in payload["scheduler_note"]
@@ -1444,7 +1444,7 @@ def test_updates_page_reports_environment(database: Database) -> None:
 
     payload = admin.updates()
 
-    assert payload["version"] == "1.1.1"
+    assert payload["version"] == "1.1.2"
     assert payload["stage"] == "stable"
     assert payload["mode"] == "local"
     assert payload["database"]["rows"]["findings"] == 1

@@ -14,6 +14,7 @@ import {
   api,
   applyTheme,
   BrandLogo,
+  formatDateTimeShort,
   preferredTheme,
   randomBurstParticles,
   setCsrfToken,
@@ -83,7 +84,6 @@ interface AuthStatus {
   auth_enabled: boolean;
   require_login: boolean;
   edition: string;
-  setup_allowed: boolean;
   setup_required: boolean;
   registration_enabled: boolean;
   registration_requires_invite: boolean;
@@ -99,7 +99,7 @@ interface Announcement {
   effective_from: string;
 }
 
-type AuthScreen = 'setup' | 'login' | 'register' | 'recover';
+type AuthScreen = 'login' | 'register' | 'recover';
 
 const TENANT_STORAGE_KEY = 'truesight.admin.lastTenant';
 
@@ -158,7 +158,6 @@ const authForm = reactive({
   username: '',
   password: '',
   tenant: rememberedTenant(),
-  tenantName: '',
 });
 const registerForm = reactive({
   username: '',
@@ -188,20 +187,51 @@ const registerEmailCode = verification.stateOf('registerEmail');
 const registerPhoneCode = verification.stateOf('registerPhone');
 const recoverCodeState = verification.stateOf('recover');
 const avatarPop = ref(false);
-const announcements = ref<Announcement[]>([]);
 
-/** 页面状态：加载中 / 首次初始化 / 登录注册找回 / 已就绪。 */
-const authMode = computed<'loading' | 'setup' | 'login' | 'ready'>(() => {
+/** 公告横幅：只展示未读公告，一条一条出现，每条 15 秒后自动消失。 */
+const ANNOUNCEMENT_VISIBLE_MS = 15_000;
+const SEEN_ANNOUNCEMENTS_KEY = 'truesight.admin.seenAnnouncements';
+const MAX_SEEN_ANNOUNCEMENTS = 200;
+
+function loadSeenAnnouncementIds(): Set<number> {
+  try {
+    const raw = globalThis.localStorage?.getItem(SEEN_ANNOUNCEMENTS_KEY);
+    if (!raw) return new Set();
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((id): id is number => typeof id === 'number'));
+  } catch {
+    return new Set();
+  }
+}
+
+function persistSeenAnnouncementIds(): void {
+  try {
+    const ids = Array.from(seenAnnouncementIds).slice(-MAX_SEEN_ANNOUNCEMENTS);
+    globalThis.localStorage?.setItem(SEEN_ANNOUNCEMENTS_KEY, JSON.stringify(ids));
+  } catch {
+    // 浏览器禁用存储时只影响「下次是否重复提示」，不阻塞公告展示。
+  }
+}
+
+const seenAnnouncementIds = loadSeenAnnouncementIds();
+const pendingAnnouncementIds = new Set<number>();
+const announcementQueue = ref<Announcement[]>([]);
+const activeAnnouncement = ref<Announcement | null>(null);
+let announcementHideTimer: number | undefined;
+
+/** 页面状态：加载中 / 登录注册找回 / 已就绪。首次部署且注册开放时默认落到「注册」。 */
+const authMode = computed<'loading' | 'login' | 'ready'>(() => {
   if (authLoading.value) return 'loading';
   const status = auth.value;
   if (!status) return 'login';
   if (!status.auth_enabled) return 'ready';
   if (status.authenticated) return 'ready';
-  return status.setup_required ? 'setup' : 'login';
+  return 'login';
 });
 
 /** 未登录时具体展示哪一屏（与 /root/ 一致：始终是一张卡片内的分段切换）。 */
-const authPanel = computed<'loading' | 'setup' | 'login' | 'register' | 'recover' | 'ready'>(() => {
+const authPanel = computed<'loading' | 'login' | 'register' | 'recover' | 'ready'>(() => {
   const mode = authMode.value;
   if (mode === 'loading' || mode === 'ready') return mode;
   return authScreen.value;
@@ -214,12 +244,9 @@ async function loadAuth(): Promise<void> {
     const status = await api.get<AuthStatus>('/auth/status');
     auth.value = status;
     setCsrfToken(status.user?.csrf_token ?? null);
-    // 首次部署默认停在「初始化」；初始化完成后回到常规登录。
-    if (status.setup_required && authScreen.value === 'login') {
-      authScreen.value = 'setup';
-    }
-    if (!status.setup_required && authScreen.value === 'setup') {
-      authScreen.value = 'login';
+    // 首次部署没有账号时直接停在「注册」，不再提供初始化入口。
+    if (status.setup_required && status.registration_enabled && authScreen.value === 'login') {
+      authScreen.value = 'register';
     }
   } catch (caught) {
     auth.value = null;
@@ -256,32 +283,6 @@ async function submitLogin(): Promise<void> {
     }
   } catch (caught) {
     authError.value = caught instanceof Error ? caught.message : '登录失败，请稍后重试';
-  } finally {
-    authSubmitting.value = false;
-  }
-}
-
-async function submitSetup(): Promise<void> {
-  if (authSubmitting.value) return;
-  authError.value = '';
-  if (!authForm.username.trim() || !authForm.password) {
-    authError.value = '请填写用户名与密码';
-    return;
-  }
-  authSubmitting.value = true;
-  try {
-    await api.post('/auth/setup', {
-      username: authForm.username.trim(),
-      password: authForm.password,
-      tenant_name: authForm.tenantName.trim(),
-    });
-    authForm.password = '';
-    await loadAuth();
-    if (authMode.value === 'ready') {
-      await Promise.all([loadOverview(), loadAnnouncements()]);
-    }
-  } catch (caught) {
-    authError.value = caught instanceof Error ? caught.message : '初始化失败，请稍后重试';
   } finally {
     authSubmitting.value = false;
   }
@@ -415,7 +416,7 @@ async function logout(): Promise<void> {
     // 会话可能已过期：本地状态照常清理。
   }
   setCsrfToken(null);
-  announcements.value = [];
+  resetAnnouncementBanner();
   // 退出后回到干净的登录页：不保留上一个账号的组织标识。
   forgetTenant();
   authForm.tenant = '';
@@ -423,13 +424,59 @@ async function logout(): Promise<void> {
   await loadAuth();
 }
 
+/** 清空当前横幅与待展示队列（退出、注销时调用；已读记录保留）。 */
+function resetAnnouncementBanner(): void {
+  globalThis.clearTimeout(announcementHideTimer);
+  announcementQueue.value = [];
+  pendingAnnouncementIds.clear();
+  activeAnnouncement.value = null;
+}
+
+/** 展示下一条新公告；每条只出现一次，15 秒后自动让位给下一条。 */
+function showNextAnnouncement(): void {
+  if (activeAnnouncement.value) return;
+  const next = announcementQueue.value.shift();
+  if (!next) return;
+  pendingAnnouncementIds.delete(next.id);
+  activeAnnouncement.value = next;
+  seenAnnouncementIds.add(next.id);
+  persistSeenAnnouncementIds();
+  globalThis.clearTimeout(announcementHideTimer);
+  announcementHideTimer = globalThis.setTimeout(() => {
+    activeAnnouncement.value = null;
+    showNextAnnouncement();
+  }, ANNOUNCEMENT_VISIBLE_MS);
+}
+
+/** 把未读公告加入队列；多条时按生效时间从新到旧依次展示。 */
+function enqueueAnnouncements(items: Announcement[]): void {
+  const fresh = items
+    .filter(
+      (item) =>
+        !seenAnnouncementIds.has(item.id) &&
+        !pendingAnnouncementIds.has(item.id) &&
+        activeAnnouncement.value?.id !== item.id,
+    )
+    .sort((left, right) => (right.effective_from ?? '').localeCompare(left.effective_from ?? ''));
+  if (!fresh.length) return;
+  for (const item of fresh) pendingAnnouncementIds.add(item.id);
+  announcementQueue.value.push(...fresh);
+  showNextAnnouncement();
+}
+
+/** 用户点 ×：立即关闭当前公告并接着展示下一条。 */
+function dismissAnnouncement(): void {
+  globalThis.clearTimeout(announcementHideTimer);
+  activeAnnouncement.value = null;
+  showNextAnnouncement();
+}
+
 async function loadAnnouncements(): Promise<void> {
   try {
     const data = await api.get<{ items: Announcement[] }>('/admin/announcements');
-    announcements.value = data.items ?? [];
+    enqueueAnnouncements(data.items ?? []);
   } catch {
-    // 公告是增强信息，取不到不应阻塞主界面。
-    announcements.value = [];
+    // 公告是增强信息：取不到时保留正在展示的内容，不打断用户。
   }
 }
 
@@ -440,7 +487,7 @@ function handleUnauthorized(): void {
 
 function handleAccountDeleted(): void {
   setCsrfToken(null);
-  announcements.value = [];
+  resetAnnouncementBanner();
   void loadAuth();
 }
 
@@ -623,6 +670,7 @@ onUnmounted(() => {
   globalThis.clearTimeout(jumpTimer);
   globalThis.clearTimeout(particleTimer);
   globalThis.clearInterval(announcementTimer);
+  globalThis.clearTimeout(announcementHideTimer);
   globalThis.removeEventListener?.('truesight:unauthorized', handleUnauthorized);
 });
 
@@ -658,36 +706,24 @@ function goHome() {
       <BrandLogo />
       <h1>
         {{
-          authPanel === 'setup'
-            ? '初始化管理员账号'
-            : authPanel === 'register'
-              ? '注册企业账号'
-              : authPanel === 'recover'
-                ? '找回密码'
-                : '登录 TrueSight'
+          authPanel === 'register'
+            ? '注册企业账号'
+            : authPanel === 'recover'
+              ? '找回密码'
+              : '登录 TrueSight'
         }}
       </h1>
       <p class="auth-hint">
         {{
-          authPanel === 'setup'
-            ? '创建所有者账号；密码至少 10 位且不能包含用户名。'
-            : authPanel === 'register'
-              ? '邮箱与手机号需验证。'
-              : authPanel === 'recover'
-                ? '通过邮箱或手机验证码重置密码。'
-                : '支持用户名 / 邮箱 / 手机号登录。'
+          authPanel === 'register'
+            ? '邮箱与手机号需验证。'
+            : authPanel === 'recover'
+              ? '通过邮箱或手机验证码重置密码。'
+              : '支持用户名 / 邮箱 / 手机号登录。'
         }}
       </p>
 
       <div class="auth-switch" role="tablist">
-        <button
-          v-if="auth?.setup_required"
-          type="button"
-          :class="{ active: authPanel === 'setup' }"
-          @click="switchAuth('setup')"
-        >
-          初始化
-        </button>
         <button type="button" :class="{ active: authPanel === 'login' }" @click="switchAuth('login')">
           登录
         </button>
@@ -708,38 +744,7 @@ function goHome() {
         </button>
       </div>
 
-      <form v-if="authPanel === 'setup'" class="auth-form" @submit.prevent="submitSetup">
-        <label class="auth-field">
-          <span>用户名</span>
-          <input
-            v-model="authForm.username"
-            type="text"
-            autocomplete="username"
-            maxlength="64"
-            required
-          />
-        </label>
-        <label class="auth-field">
-          <span>组织名称（可选）</span>
-          <input v-model="authForm.tenantName" type="text" maxlength="128" />
-        </label>
-        <label class="auth-field">
-          <span>密码</span>
-          <input
-            v-model="authForm.password"
-            type="password"
-            autocomplete="new-password"
-            maxlength="128"
-            required
-          />
-        </label>
-        <p v-if="authError" class="auth-error">{{ authError }}</p>
-        <button class="primary auth-submit" type="submit" :disabled="authSubmitting">
-          {{ authSubmitting ? '处理中…' : '创建并进入' }}
-        </button>
-      </form>
-
-      <form v-else-if="authPanel === 'login'" class="auth-form" @submit.prevent="submitLogin">
+      <form v-if="authPanel === 'login'" class="auth-form" @submit.prevent="submitLogin">
         <label class="auth-field">
           <span>用户名 / 邮箱 / 手机号</span>
           <input
@@ -1144,17 +1149,27 @@ function goHome() {
     </aside>
 
     <main class="admin-main">
-      <div v-if="announcements.length" class="announcement-stack">
-        <article
-          v-for="item in announcements.slice(0, 3)"
-          :key="item.id"
-          class="announcement"
-          :class="`kind-${item.kind}`"
+      <div
+        v-if="activeAnnouncement"
+        class="announcement"
+        :class="`kind-${activeAnnouncement.kind}`"
+        role="status"
+        aria-live="polite"
+      >
+        <div class="announcement-body">
+          <strong :title="activeAnnouncement.title">{{ activeAnnouncement.title }}</strong>
+          <p>{{ activeAnnouncement.body }}</p>
+          <time>{{ formatDateTimeShort(activeAnnouncement.effective_from) }}</time>
+        </div>
+        <button
+          class="announcement-close"
+          type="button"
+          aria-label="关闭公告"
+          title="关闭公告"
+          @click="dismissAnnouncement"
         >
-          <strong>{{ item.title }}</strong>
-          <p>{{ item.body }}</p>
-          <time>{{ item.effective_from }}</time>
-        </article>
+          ×
+        </button>
       </div>
 
       <header class="topbar" :class="{ 'topbar-slim': active === 'profile' }">
@@ -1474,18 +1489,23 @@ function goHome() {
   color: var(--muted, #64748b);
 }
 
-.announcement-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  margin-bottom: 14px;
-}
-
 .announcement {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  /* 只展示一条，正文最多两行：公告再长也不能把首屏内容挤出视野。 */
+  max-height: 112px;
+  overflow: hidden;
+  margin-bottom: 14px;
   padding: 12px 14px;
   border-radius: 12px;
   border-left: 4px solid var(--accent, #2563eb);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.announcement-body {
+  flex: 1;
+  min-width: 0;
 }
 
 .announcement.kind-maintenance {
@@ -1504,10 +1524,18 @@ function goHome() {
 }
 
 .announcement strong {
+  display: block;
   font-size: 0.9rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .announcement p {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   margin: 4px 0 0;
   font-size: 0.82rem;
   color: var(--muted, #475569);
@@ -1516,8 +1544,30 @@ function goHome() {
 
 .announcement time {
   display: block;
-  margin-top: 6px;
+  margin-top: 4px;
   font-size: 0.7rem;
   color: var(--muted, #94a3b8);
+}
+
+.announcement-close {
+  flex: none;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted, #64748b);
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background 0.15s ease,
+    color 0.15s ease;
+}
+
+.announcement-close:hover {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  color: var(--text, #0f172a);
 }
 </style>

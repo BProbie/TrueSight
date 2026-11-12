@@ -93,3 +93,20 @@ export function formatTime(value: string | null | undefined): string {
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleString('zh-CN', { hour12: false });
 }
+
+/**
+ * 紧凑时间：`2026-12-11 16:32`（本地时区，精确到分钟）。
+ *
+ * 订阅记录、公告横幅这类场景不需要秒和时区后缀；直接展示 ISO 字符串
+ * （`2026-12-11T16:32:15.738817Z`）会让用户读不出重点。
+ */
+export function formatDateTimeShort(value: string | null | undefined): string {
+  if (!value) return '—';
+  const normalized = value.endsWith('Z') || value.includes('+') ? value : `${value}Z`;
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) return value;
+  const pad = (num: number) => String(num).padStart(2, '0');
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`;
+}

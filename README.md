@@ -7,17 +7,15 @@
 外链拦截（`/api/v1/goto`）是延迟最低的入口，但不是唯一入口：后台周期扫描与人工举报
 共用同一套检测引擎，三类来源最终汇入统一的命中记录、证据链与处置流程。
 
-![version](https://img.shields.io/badge/version-1.1.1-blue)
-![tests](https://img.shields.io/badge/tests-1349%20passed-brightgreen)
+![version](https://img.shields.io/badge/version-1.1.2-blue)
+![tests](https://img.shields.io/badge/tests-1350%20passed-brightgreen)
 ![lint](https://img.shields.io/badge/ruff-clean-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
-> **版本说明**：当前为 **1.1.1**——在 1.1.0 基础上统一 `/`、`/admin/`、`/root/` 的侧栏
-> 与主题控件，补充 A 端总览环形图、平台账号完整权限、默认 `root / 123456` 初始账号与
-> `/root/` 启动地址，并完善注销账号、公告与订阅价格展示。登录/注册/找回改为同一张卡片
-> 的分段切换；A 端新增「设置」页切换测试模式与正式服务，正式服务下收紧自助开通、
-> 降级与验证码校验。
+> **版本说明**：当前为 **1.1.2**——公告横幅改为可关闭、限高、逐条自动消失的新公告提示；
+> `/admin/` 移除初始化入口并统一为首屏注册/登录；订阅时间改为本地可读格式；
+> 五类周期任务默认间隔缩短为 60 秒；`/root/` 设置按钮补充悬浮与点击反馈。
 
 ---
 
@@ -66,13 +64,15 @@ powershell -File scripts/run.ps1 -BuildFrontend   # ② 构建前端并启动
 | <http://127.0.0.1:8000/root/> | A 端平台控制台（默认账号 `root / 123456`，首次登录后请修改；「设置」页可切换测试/正式服务；仅 `internal` 构建；business 交付包不存在） |
 | <http://127.0.0.1:8000/healthz> | 健康检查 |
 
-首次打开 `/admin` 会显示「初始化」标签（登录、注册、找回密码与初始化在同一张卡片内切换）；
-之后可用 **用户名、邮箱或手机号**配合密码登录（同名账号可展开填写组织标识）。注册要求填写邮箱与手机号并分别验证，
+首次打开 `/admin` 且系统还没有账号时，页面默认停在「注册」；登录、注册、找回密码在同一张
+卡片内切换（不再提供初始化入口）。之后可用 **用户名、邮箱或手机号**配合密码登录
+（同名账号可展开填写组织标识）。注册要求填写邮箱与手机号并分别验证，
 组织名称/标识收在展开箭头后；找回密码同样走邮箱/手机验证码（测试模式下任意填写即可通过，
 接入邮件/短信并切换 `strict` 后才会真实校验；A 端关闭测试模式后强制校验）。点击左上角头像进入「我的」，
 点击资料卡头像即可更换头像，可修改昵称、组织名称、邮箱、手机号与密码；修改联系方式需要
 对应验证码。默认一个账号只允许一台设备在线，连续失败会临时锁定。
-企业交付包默认不开放网页初始化，由部署者预置账号。详见 [docs/PLATFORM.md](docs/PLATFORM.md)。
+企业交付包不展示网页初始化入口，可由部署者预置账号；注册开关仍由部署配置控制。
+详见 [docs/PLATFORM.md](docs/PLATFORM.md)。
 
 **1 分钟验证（无需任何外部账号，逐行复制即可）**：
 
@@ -108,7 +108,7 @@ curl.exe -s "http://127.0.0.1:8000/api/v1/dashboard?days=7"
 <http://127.0.0.1:8000/admin/> → 「名单」加一个品牌资产 → 「服务」页点「立即执行」跑一轮扫描
 → 「日志」页看命中详情与报告。完整演示脚本见 [docs/FAQ.md 第十二节](docs/FAQ.md#十二怎么演示最省事)。
 
-**跑一遍质量门禁**（与 CI 同款：静态检查 + 1349 项测试 + 前端构建）：
+**跑一遍质量门禁**（与 CI 同款：静态检查 + 1350 项测试 + 前端构建）：
 
 ```powershell
 powershell -File scripts/verify.ps1
@@ -227,7 +227,7 @@ server/        FastAPI 服务端（单代码库双模式：local 全功能 / pub
   app/api/       路由（public / local 管理后台 / platform A 端 / open 开放情报）
   app/scheduler/ 周期任务编排与调度接线
   app/web.py     前端静态产物挂载
-  tests/         1349 项测试（与 app 结构镜像）
+  tests/         1350 项测试（与 app 结构镜像）
 frontend/      Vue 3 三前端（npm workspaces + Vite + TS）
   apps/web-client/     公网侧：仿冒态势 / 提交举报 / 拦截提示
   apps/admin-console/  B 端管理后台（含登录、订阅、公告）
@@ -271,7 +271,7 @@ docs/          使用教程 / 架构 / 检测 / 现状 / 算法 / 全流程 / �
 
 | 约束 | 守门方式 |
 | --- | --- |
-| 每个模块先有全绿测试才进下一个模块 | 1349 项测试；`scripts/verify.ps1` 一键复现 |
+| 每个模块先有全绿测试才进下一个模块 | 1350 项测试；`scripts/verify.ps1` 一键复现 |
 | 测试绝不访问真实网络 | 注入假抓取器 / 假证书检查器 / 假简历源，或用 `respx` 打桩 |
 | 外部失败归一化为项目错误类型 | `app/core/errors.py`；上层不认识 httpx/sqlalchemy 异常 |
 | 降级必须可见 | 计划内能力必然落在 executed ∪ skipped（有专门用例） |

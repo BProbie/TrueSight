@@ -415,7 +415,7 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/v1/auth/status` | `auth_enabled / require_login / edition / setup_allowed / setup_required / registration_enabled / registration_requires_invite / verification_mode / authenticated / user` |
-| POST | `/api/v1/auth/setup` | 首次初始化：`{username, password, tenant_name?}`；只允许默认租户无账号时执行一次；企业构建默认禁用 |
+| POST | `/api/v1/auth/setup` | 受控初始化：`{username, password, tenant_name?}`；只允许默认租户无账号时执行一次；管理后台不再展示入口，企业构建默认禁用 |
 | POST | `/api/v1/auth/register` | 自助注册：`{username, password, email, email_code, phone, phone_code, slug?, name?, invite_code?}`；邮箱/手机号必填，在 B 端账号空间内唯一（与 A 端独立），验证码必填；组织名称留空为「无组织」，组织标识留空由用户名派生 |
 | POST | `/api/v1/auth/verification` | 发送邮箱/手机验证码（注册、找回密码、修改联系方式共用）：`{channel: "email"\|"phone", target}`；返回 `mode / target_masked / expires_in / delivered`；60 秒内重复请求返回 429 |
 | POST | `/api/v1/auth/recover` | 忘记密码：`{username, channel, target, code, new_password, tenant?}`；`stub` 模式任意验证码通过，`strict` 校验哈希/有效期/次数 |

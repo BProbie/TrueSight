@@ -7,7 +7,7 @@
  */
 import { computed, onActivated, ref, watch } from 'vue';
 
-import { api } from '@truesight/shared';
+import { api, formatDateTimeShort } from '@truesight/shared';
 
 interface Plan {
   code: string;
@@ -258,7 +258,7 @@ void load();
         </div>
         <div class="quota-card">
           <span class="muted-text">到期时间</span>
-          <strong>{{ overview.entitlements.expires_at ?? '长期有效' }}</strong>
+          <strong>{{ overview.entitlements.expires_at ? formatDateTimeShort(overview.entitlements.expires_at) : '长期有效' }}</strong>
           <span class="muted-text">来源：{{ overview.entitlements.source }}</span>
         </div>
       </div>
@@ -343,8 +343,8 @@ void load();
           <tbody>
             <tr v-for="item in overview.history" :key="item.id">
               <td>{{ item.plan_code.toUpperCase() }}</td>
-              <td>{{ item.starts_at }}</td>
-              <td>{{ item.expires_at }}</td>
+              <td>{{ formatDateTimeShort(item.starts_at) }}</td>
+              <td>{{ formatDateTimeShort(item.expires_at) }}</td>
               <td>{{ item.source }}</td>
               <td>{{ item.cancelled_at ? '已取消' : item.active ? '生效中' : '已结束' }}</td>
             </tr>

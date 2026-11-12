@@ -64,6 +64,17 @@ def test_protection_level_accepts_full_range() -> None:
         assert make_settings(protection_level=level).protection_level == level
 
 
+def test_schedule_intervals_default_to_one_minute() -> None:
+    """演示/联调场景希望五类周期任务都能一分钟内看到效果。"""
+    schedule = make_settings().schedule
+
+    assert schedule.typosquat_scan_seconds == 60
+    assert schedule.new_domain_watch_seconds == 60
+    assert schedule.content_check_seconds == 60
+    assert schedule.forensics_seconds == 60
+    assert schedule.abuse_report_seconds == 60
+
+
 @pytest.mark.parametrize("bad_level", [-1, 6, 99])
 def test_protection_level_rejects_out_of_range(bad_level: int) -> None:
     with pytest.raises(ValidationError):

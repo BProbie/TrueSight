@@ -205,11 +205,11 @@ class ScheduleSettings(BaseModel):
     """
 
     enabled: bool = False
-    typosquat_scan_seconds: int = Field(default=43_200, ge=10, le=604_800)
-    new_domain_watch_seconds: int = Field(default=10_800, ge=10, le=604_800)
-    content_check_seconds: int = Field(default=86_400, ge=10, le=604_800)
-    forensics_seconds: int = Field(default=3_600, ge=10, le=604_800)
-    abuse_report_seconds: int = Field(default=86_400, ge=10, le=604_800)
+    typosquat_scan_seconds: int = Field(default=60, ge=10, le=604_800)
+    new_domain_watch_seconds: int = Field(default=60, ge=10, le=604_800)
+    content_check_seconds: int = Field(default=60, ge=10, le=604_800)
+    forensics_seconds: int = Field(default=60, ge=10, le=604_800)
+    abuse_report_seconds: int = Field(default=60, ge=10, le=604_800)
     #: 单个任务的执行上限；超时即中止并记为失败，避免某个任务卡死调度器。
     task_timeout_seconds: int = Field(default=900, ge=5, le=7200)
     max_probe_per_scan: int = Field(default=50, ge=1, le=1000)
@@ -536,8 +536,8 @@ class Settings(BaseSettings):
         """旧版配置的兼容性告警（升级后必须让用户看见，而不是静默忽略）。
 
         二期把周期任务间隔从分钟改成秒，旧的环境变量名不再被 Pydantic 读取。
-        如果不提示，用户会以为「还是 720」，实际已经回到默认的 43200 秒 =
-        12 小时 —— 两者语义不同，静默回退是最坏的体验。
+        如果不提示，用户会以为「还是 720」，实际已经回到默认的 60 秒 ——
+        两者语义不同，静默回退是最坏的体验。
         """
         legacy = sorted(
             key

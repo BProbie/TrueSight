@@ -313,7 +313,7 @@ MUTABLE_SETTINGS: tuple[SettingSpec, ...] = (
         unit="秒",
         minimum=10,
         maximum=604_800,
-        note="默认 43200（12 小时）。保存后调度器会立即按新间隔重建任务。",
+        note="默认 60 秒（1 分钟）。保存后调度器会立即按新间隔重建任务。",
     ),
     SettingSpec(
         key="schedule.new_domain_watch_seconds",
@@ -324,7 +324,7 @@ MUTABLE_SETTINGS: tuple[SettingSpec, ...] = (
         unit="秒",
         minimum=10,
         maximum=604_800,
-        note="默认 10800（3 小时）；需要配置情报源才会真正产出。",
+        note="默认 60 秒（1 分钟）；需要配置情报源才会真正产出。",
     ),
     SettingSpec(
         key="schedule.content_check_seconds",
@@ -335,7 +335,7 @@ MUTABLE_SETTINGS: tuple[SettingSpec, ...] = (
         unit="秒",
         minimum=10,
         maximum=604_800,
-        note="默认 86400（每天）。重扫只升不降，不会把已确认的结论改弱。",
+        note="默认 60 秒（1 分钟）。重扫只升不降，不会把已确认的结论改弱。",
     ),
     SettingSpec(
         key="schedule.forensics_seconds",
@@ -346,7 +346,7 @@ MUTABLE_SETTINGS: tuple[SettingSpec, ...] = (
         unit="秒",
         minimum=10,
         maximum=604_800,
-        note="默认 3600（每小时），只处理尚无证据的命中。",
+        note="默认 60 秒（1 分钟），只处理尚无证据的命中。",
     ),
     SettingSpec(
         key="schedule.abuse_report_seconds",
@@ -357,7 +357,7 @@ MUTABLE_SETTINGS: tuple[SettingSpec, ...] = (
         unit="秒",
         minimum=10,
         maximum=604_800,
-        note="默认 86400（每天）；仅处理人工已确认的命中，且永远只演练。",
+        note="默认 60 秒（1 分钟）；仅处理人工已确认的命中，且永远只演练。",
     ),
     SettingSpec(
         key="schedule.task_timeout_seconds",
