@@ -200,7 +200,7 @@ onUnmounted(() => {
         <BrandLogo />
         <div>
           <h1>TrueSight</h1>
-          <p>明鉴 · 仿冒防护</p>
+          <p>明鉴 · 仿冒检测防护</p>
         </div>
       </button>
 
@@ -289,7 +289,7 @@ onUnmounted(() => {
     <main class="admin-main">
       <header class="topbar">
         <div>
-          <p class="eyebrow">仿冒防护 · {{ activeHint }}</p>
+          <p class="eyebrow">仿冒检测防护 · {{ activeHint }}</p>
           <h2>{{ activeLabel }}</h2>
         </div>
         <span class="badge muted">脱敏数据</span>

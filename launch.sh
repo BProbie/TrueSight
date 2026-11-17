@@ -82,7 +82,7 @@ case "$MODE" in
 esac
 
 echo ""
-echo "  TrueSight / 明鉴 —— 旁路式金融品牌仿冒防护组件"
+echo "  TrueSight / 明鉴 —— 旁路式仿冒检测防护系统"
 echo "  模式：$MODE    监听：$HOST:$PORT"
 echo "  公网地址：$PUBLIC_BASE_URL"
 echo ""

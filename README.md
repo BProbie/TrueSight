@@ -1,21 +1,21 @@
-# TrueSight | 明鉴 | 仿冒检测平台
+# TrueSight | 明鉴 | 仿冒检测防护系统
 
-**金融品牌仿冒防护系统** —— 从外链拦截、周期扫描与人工举报中发现仿冒站点，
+**仿冒检测防护系统** —— 从外链拦截、周期扫描与人工举报中发现仿冒站点，
 用域名 / 内容 / 证书 / 备案与可选的 AI 灰区复核做**可解释的风险判定**，
 再把取证、研判报告、处置留痕与脱敏态势串成一条**可降级、隐私最小化**的本地流水线。
 
 外链拦截（`/api/v1/goto`）是延迟最低的入口，但不是唯一入口：后台周期扫描与人工举报
 共用同一套检测引擎，三类来源最终汇入统一的命中记录、证据链与处置流程。
 
-![version](https://img.shields.io/badge/version-1.1.2-blue)
-![tests](https://img.shields.io/badge/tests-1350%20passed-brightgreen)
+![version](https://img.shields.io/badge/version-1.1.5-blue)
+![tests](https://img.shields.io/badge/tests-1352%20passed-brightgreen)
 ![lint](https://img.shields.io/badge/ruff-clean-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
-> **版本说明**：当前为 **1.1.2**——公告横幅改为可关闭、限高、逐条自动消失的新公告提示；
-> `/admin/` 移除初始化入口并统一为首屏注册/登录；订阅时间改为本地可读格式；
-> 五类周期任务默认间隔缩短为 60 秒；`/root/` 设置按钮补充悬浮与点击反馈。
+> **版本说明**：当前为 **1.1.5**——修复拦截确认页在失败后「按钮点了没反应」的问题；
+> 词典导入补齐会话凭据与 CSRF；A 端到期时间与公告生效时间改为本地可读格式；
+> 项目定位统一为「仿冒检测防护系统」。
 
 ---
 
@@ -108,7 +108,7 @@ curl.exe -s "http://127.0.0.1:8000/api/v1/dashboard?days=7"
 <http://127.0.0.1:8000/admin/> → 「名单」加一个品牌资产 → 「服务」页点「立即执行」跑一轮扫描
 → 「日志」页看命中详情与报告。完整演示脚本见 [docs/FAQ.md 第十二节](docs/FAQ.md#十二怎么演示最省事)。
 
-**跑一遍质量门禁**（与 CI 同款：静态检查 + 1350 项测试 + 前端构建）：
+**跑一遍质量门禁**（与 CI 同款：静态检查 + 1352 项测试 + 前端构建）：
 
 ```powershell
 powershell -File scripts/verify.ps1
@@ -149,7 +149,7 @@ bash scripts/build-elf.sh
 
 ## 它解决什么问题
 
-金融品牌仿冒的生命周期远不止「用户点开链接」：域名先被注册、页面复制上线、证据需要固定、
+品牌仿冒的生命周期远不止「用户点开链接」：域名先被注册、页面复制上线、证据需要固定、
 举报需要留痕、处置结果需要复盘。TrueSight 覆盖整条链路，并用**三条入口**把线索送进同一套引擎：
 
 | 入口 | 触发方式 | 适合场景 |
@@ -227,7 +227,7 @@ server/        FastAPI 服务端（单代码库双模式：local 全功能 / pub
   app/api/       路由（public / local 管理后台 / platform A 端 / open 开放情报）
   app/scheduler/ 周期任务编排与调度接线
   app/web.py     前端静态产物挂载
-  tests/         1350 项测试（与 app 结构镜像）
+  tests/         1352 项测试（与 app 结构镜像）
 frontend/      Vue 3 三前端（npm workspaces + Vite + TS）
   apps/web-client/     公网侧：仿冒态势 / 提交举报 / 拦截提示
   apps/admin-console/  B 端管理后台（含登录、订阅、公告）
@@ -271,7 +271,7 @@ docs/          使用教程 / 架构 / 检测 / 现状 / 算法 / 全流程 / �
 
 | 约束 | 守门方式 |
 | --- | --- |
-| 每个模块先有全绿测试才进下一个模块 | 1350 项测试；`scripts/verify.ps1` 一键复现 |
+| 每个模块先有全绿测试才进下一个模块 | 1352 项测试；`scripts/verify.ps1` 一键复现 |
 | 测试绝不访问真实网络 | 注入假抓取器 / 假证书检查器 / 假简历源，或用 `respx` 打桩 |
 | 外部失败归一化为项目错误类型 | `app/core/errors.py`；上层不认识 httpx/sqlalchemy 异常 |
 | 降级必须可见 | 计划内能力必然落在 executed ∪ skipped（有专门用例） |
@@ -324,4 +324,4 @@ cd frontend; npm run build                        # 构建两个应用到 apps/*
 
 ## 许可证
 
-[MIT](LICENSE) © 2026 TrueSight / 明鉴 / 仿冒检测平台 contributors.
+[MIT](LICENSE) © 2026 TrueSight / 明鉴 / 仿冒检测防护系统 contributors.

@@ -14,6 +14,7 @@ import {
   applyTheme,
   BrandLogo,
   DonutChart,
+  formatDateTimeShort,
   preferredTheme,
   randomBurstParticles,
   resizeImageToDataUrl,
@@ -201,6 +202,17 @@ const testModeError = ref('');
 
 const loggedIn = computed(() => user.value !== null);
 const isOwner = computed(() => user.value?.role === 'owner');
+
+/** 租户状态的中文展示；未知值原样回显，方便排查新版后端。 */
+const TENANT_STATUS_LABELS: Record<string, string> = {
+  active: '正常',
+  suspended: '已停用',
+};
+
+function tenantStatusLabel(value: string): string {
+  return TENANT_STATUS_LABELS[value] ?? value;
+}
+
 const profileSubtitle = computed(() => {
   const current = user.value;
   if (!current) return '';
@@ -1384,14 +1396,18 @@ onUnmounted(() => {
                 </td>
                 <td>
                   <span class="badge" :class="tenant.status === 'active' ? 'ok' : 'warn'">
-                    {{ tenant.status }}
+                    {{ tenantStatusLabel(tenant.status) }}
                   </span>
                 </td>
                 <td>
                   {{ tenant.entitlements.plan_name }} ·
                   {{ tenant.entitlements.unlimited ? '不限' : tenant.entitlements.quota_assets }}
                   <small class="block muted">
-                    到期：{{ tenant.entitlements.expires_at ?? '长期' }}
+                    到期：{{
+                      tenant.entitlements.expires_at
+                        ? formatDateTimeShort(tenant.entitlements.expires_at)
+                        : '长期'
+                    }}
                   </small>
                 </td>
                 <td>{{ tenant.user_count }}</td>
@@ -1535,7 +1551,8 @@ onUnmounted(() => {
               <span v-if="!item.published" class="badge warn">草稿</span>
               <p class="muted">{{ item.body }}</p>
               <small class="muted">
-                生效 {{ item.effective_from }} · {{ item.audience === 'all' ? '全部租户' : '指定租户' }}
+                生效 {{ formatDateTimeShort(item.effective_from) }} ·
+                {{ item.audience === 'all' ? '全部租户' : '指定租户' }}
               </small>
             </div>
             <button v-if="isOwner" class="ghost small" type="button" @click="deleteAnnouncement(item)">

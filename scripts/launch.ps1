@@ -86,7 +86,7 @@ if ($publicBaseUrl -eq "http://127.0.0.1:8000" -and $Port -ne 8000) {
 }
 
 Write-Host ""
-Write-Host "  TrueSight / 明鉴 —— 旁路式金融品牌仿冒防护组件" -ForegroundColor Green
+Write-Host "  TrueSight / 明鉴 —— 旁路式仿冒检测防护系统" -ForegroundColor Green
 Write-Host "  模式：$Mode    监听：$bindHost`:$Port" -ForegroundColor DarkGray
 Write-Host "  公网地址：$publicBaseUrl" -ForegroundColor DarkGray
 Write-Host ""

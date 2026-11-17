@@ -26,7 +26,7 @@
 ### 1.2 启动后先做三件事
 
 1. 打开 <http://127.0.0.1:8000/healthz>，默认应返回
-   `{"status":"ok","mode":"local","protection_level":2,"version":"1.1.2"}`
+   `{"status":"ok","mode":"local","protection_level":2,"version":"1.1.5"}`
    （保护等级以「设置」页当前值为准）；
 2. 打开 <http://127.0.0.1:8000/admin/>，左侧出现十个菜单：
    **总览 · 公告 · 名单 · 模型 · 服务 · 日志 · 设置 · 订阅 · 存储 · 检查**；
@@ -40,16 +40,16 @@
 
 | 字段 | 示例 | 说明 |
 | --- | --- | --- |
-| 域名 | `example-bank.com` | 必填；自动成为白名单成员，`/api/v1/goto` 立即放行 |
-| 展示名 | `示例银行` | 用于界面与报告 |
-| 关键词 | `示例, 示例银行, 投资` | 逗号分隔；形近域名生成与内容匹配使用 |
+| 域名 | `example-brand.com` | 必填；自动成为白名单成员，`/api/v1/goto` 立即放行 |
+| 展示名 | `示例品牌` | 用于界面与报告 |
+| 关键词 | `示例, 示例品牌, 会员` | 逗号分隔；形近域名生成与内容匹配使用 |
 
 等价的接口调用：
 
 ```powershell
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/v1/admin/assets `
   -ContentType 'application/json; charset=utf-8' `
-  -Body '{"value":"example-bank.com","label":"示例银行","brand_keywords":["示例","示例银行","投资"]}'
+  -Body '{"value":"example-brand.com","label":"示例品牌","brand_keywords":["示例","示例品牌","会员"]}'
 ```
 
 预期：条目出现在「受保护资产」表格；在下方「黑白名单 / 词典集」区域把类型筛选为
@@ -79,7 +79,7 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/v1/admin/assets `
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
 | 被举报网址 | 是 | 完整 URL，必须 http/https |
-| 补充说明 | 否 | ≤ 2000 字，例如「冒充某银行登录页，要求输入卡号」 |
+| 补充说明 | 否 | ≤ 2000 字，例如「冒充某品牌登录页，要求输入账号与密码」 |
 | 人机验证票据 | 否 | 保护等级较高时必需；先访问 `GET /api/v1/goto/challenge` 取挑战 |
 
 受理结果有五种：`auto_verified`（初筛确认并落命中）、`pending_review`（转人工）、
@@ -102,6 +102,7 @@ https://protect.example.com/api/v1/goto?to=<URL 编码后的目标地址>&from=<
 保护等级 2–4 级对「风险等级中等及以上」的目标弹出确认页，
 分别需要 1 / 2 / 3 次点击；5 级直接拦截，不提供继续按钮；0–1 级按各自策略放行或提示。
 确认页的风险明细来自签名票据（`GET /api/v1/goto/inspect?ticket=…`），**不会重新评估**。
+若提交失败（票据过期、网络抖动），直接再次点击确认按钮即可重试，无需重新打开原链接。
 
 联调技巧：
 

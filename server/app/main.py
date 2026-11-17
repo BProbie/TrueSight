@@ -223,7 +223,7 @@ def create_app(
 
     app = FastAPI(
         title="TrueSight / 明鉴",
-        description="金融品牌仿冒防护系统 —— 发现、判定、取证处置与脱敏态势服务",
+        description="仿冒检测防护系统 —— 发现、判定、取证处置与脱敏态势服务",
         version=__version__,
         lifespan=lifespan,
         # 文档页面仅在调试模式下开放，公网模式不暴露内部结构。

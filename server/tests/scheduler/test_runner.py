@@ -547,7 +547,7 @@ async def test_new_domain_watch_records_suspicious_registrations(database: Datab
     feed = StaticDomainFeed(
         [
             DomainRecord(domain="example-login.top", registered_at=utcnow()),
-            DomainRecord(domain="randomshop.shop", registered_at=utcnow()),
+            DomainRecord(domain="random-blog-post.top", registered_at=utcnow()),
         ]
     )
     runner, _ = make_runner(

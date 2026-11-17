@@ -100,7 +100,7 @@ cd dist/linux
 注意：PyInstaller **不能从 Windows/macOS 交叉编译 Linux ELF**；脚本会先检查
 `uname -s`，在非 Linux 环境直接给出错误提示。WSL2 是最省事的 Windows 构建方式。
 
-通用注意事项：
+其他注意事项：
 
 * PyInstaller **不能跨平台编译**：Windows 产出 `.exe`，Linux / macOS 需在对应系统上构建；
 * onefile 每次启动会解压到临时目录，首次启动略慢；个别杀毒软件可能误报，需加白名单；

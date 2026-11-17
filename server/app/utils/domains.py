@@ -19,7 +19,7 @@ from app.core.errors import InputError
 #: 单个 DNS 标签的合法形式（LDH：字母/数字/连字符，不以连字符开头结尾）。
 _LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
-#: 常见多段公共后缀（覆盖主要金融业务辖区）。
+#: 常见多段公共后缀（覆盖主要业务辖区）。
 MULTI_PART_SUFFIXES: frozenset[str] = frozenset(
     {
         # 英国

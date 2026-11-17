@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 import pytest
 from app.core.errors import InputError
 from app.engine.dga.watcher import (
-    DEFAULT_FINANCE_KEYWORDS,
+    DEFAULT_SECTOR_KEYWORDS,
     DomainRecord,
     DomainWatcher,
     StaticDomainFeed,
@@ -92,9 +92,16 @@ def test_missing_registration_time_is_not_invented() -> None:
 
 @pytest.mark.parametrize(
     "domain",
-    ["my-bank-secure.xyz", "best-invest-sg.xyz", "example-support.xyz", "支付安全.xyz"],
+    [
+        "my-bank-secure.xyz",
+        "best-invest-sg.xyz",
+        "example-support.xyz",
+        "支付安全.xyz",
+        "my-shop-center.xyz",
+        "game-login.xyz",
+    ],
 )
-def test_finance_or_brand_related_domains_are_considered(domain: str) -> None:
+def test_sector_or_brand_related_domains_are_considered(domain: str) -> None:
     report = make_watcher().scan(feed(record(domain)), now=NOW)
     assert report.considered == 1
 
@@ -138,7 +145,7 @@ def test_hits_are_sorted_by_suspicion_desc() -> None:
     records = [
         record("example.xyz", days_ago=1),  # 同 SLD 换 TLD → 高分
         record("example-support.xyz", days_ago=2),  # 加后缀 → 中分
-        record("my-bank.xyz", days_ago=3),  # 仅金融词 → 低分
+        record("my-bank.xyz", days_ago=3),  # 仅行业词 → 低分
     ]
     report = make_watcher(min_suspicion=1).scan(feed(*records), now=NOW)
     scores = [hit.suspicion for hit in report.hits]
@@ -199,7 +206,10 @@ def test_invalid_configuration_rejected(kwargs: dict[str, object], expected_erro
         DomainWatcher(**params)  # type: ignore[arg-type]
 
 
-def test_default_finance_keywords_cover_chinese_terms() -> None:
-    assert "银行" in DEFAULT_FINANCE_KEYWORDS
-    assert "理财" in DEFAULT_FINANCE_KEYWORDS
-    assert "bank" in DEFAULT_FINANCE_KEYWORDS
+def test_default_sector_keywords_cover_common_industries() -> None:
+    """默认词表覆盖金融、电商、游戏等常见高价值行业，而不是只认金融。"""
+    assert "银行" in DEFAULT_SECTOR_KEYWORDS
+    assert "理财" in DEFAULT_SECTOR_KEYWORDS
+    assert "bank" in DEFAULT_SECTOR_KEYWORDS
+    assert "shop" in DEFAULT_SECTOR_KEYWORDS
+    assert "game" in DEFAULT_SECTOR_KEYWORDS

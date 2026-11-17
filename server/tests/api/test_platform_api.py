@@ -152,7 +152,7 @@ def test_tenant_management_flow(internal_client: TestClient) -> None:
         "/root/api/v1/platform/tenants",
         json={
             "slug": "acme",
-            "name": "Acme 金融",
+            "name": "Acme 集团",
             "owner_username": "acme_owner",
             "owner_password": STRONG_PASSWORD,
         },

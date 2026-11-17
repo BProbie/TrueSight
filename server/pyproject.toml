@@ -1,7 +1,7 @@
 [project]
 name = "truesight-server"
-version = "1.1.2"
-description = "TrueSight / 明鉴 - 旁路式金融品牌仿冒网站防护组件（单代码库双模式：local / public）"
+version = "1.1.5"
+description = "TrueSight / 明鉴 - 旁路式仿冒检测防护系统（单代码库双模式：local / public）"
 readme = "README.md"
 requires-python = ">=3.12"
 

@@ -128,7 +128,7 @@ def test_registration_cannot_take_reserved_slug(settings: Settings, database: Da
 def test_create_and_update_tenant(platform: PlatformService) -> None:
     created = platform.create_tenant(
         slug="acme",
-        name="Acme 金融",
+        name="Acme 集团",
         owner_username="acme_owner",
         owner_password=STRONG_PASSWORD,
     )

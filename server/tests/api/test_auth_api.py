@@ -66,7 +66,7 @@ def _register_payload(**overrides: object) -> dict[str, object]:
     """注册请求的完整主字段；高级字段（组织名称/标识）按需覆盖。"""
     payload: dict[str, object] = {
         "slug": "acme",
-        "name": "Acme 金融",
+        "name": "Acme 集团",
         "username": "owner",
         "password": STRONG_PASSWORD,
         "email": "owner@example.com",
@@ -497,7 +497,7 @@ def test_profile_update_changes_nickname_avatar_and_org(auth_client: TestClient)
             "email": "owner@example.com",
             "email_code": "000000",
             "avatar": avatar,
-            "organization_name": "示例金融",
+            "organization_name": "示例集团",
         },
         headers={"X-CSRF-Token": csrf},
     )
@@ -505,7 +505,7 @@ def test_profile_update_changes_nickname_avatar_and_org(auth_client: TestClient)
     user = updated.json()["user"]
     assert user["display_name"] == "品牌保护负责人"
     assert user["avatar"] == avatar
-    assert user["tenant"]["name"] == "示例金融"
+    assert user["tenant"]["name"] == "示例集团"
 
     me = auth_client.get("/api/v1/auth/me").json()["user"]
     assert me["display_name"] == "品牌保护负责人"

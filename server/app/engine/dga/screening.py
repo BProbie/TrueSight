@@ -133,7 +133,7 @@ def screen_domain(
 
     :param domain: 待筛查域名（可含子域、可为 punycode）。
     :param brand_domains: 受保护的品牌域名，例如 ``("example.com",)``。
-    :param keywords: 品牌/金融关键词，例如 ``("example", "finance")``。
+    :param keywords: 品牌/行业关键词，例如 ``("example", "shop")``。
     """
     normalized = domain.strip().lower().rstrip(".")
     sld, tld = split_domain(normalized)
@@ -191,7 +191,7 @@ def screen_domain(
     if brand_in_label:
         add("brand_in_label", f"域名中包含品牌词 {best_brand_sld} 但不完全一致")
     elif keyword:
-        add("keyword_in_label", f"域名中包含敏感关键词 {keyword}")
+        add("keyword_in_label", f"域名中包含行业/品牌关键词 {keyword}")
 
     # 4) 字符分布特征（DGA 特征）
     entropy_value = normalized_entropy(sld)

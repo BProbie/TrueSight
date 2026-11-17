@@ -102,9 +102,18 @@ async function proceed() {
   }
 }
 
-/** 多次确认：前 N-1 次只记录，最后一次才真正提交。 */
+/**
+ * 多次确认：前 N-1 次只记录，最后一次才真正提交。
+ *
+ * 已经点满次数时再次点击必须直接重试：确认失败（票据过期、网络抖动）后
+ * 不能让按钮变成「点了没反应」，否则用户只能重新点击原链接。
+ */
 function handleConfirm() {
-  if (blocked.value || clicks.value >= required.value) return;
+  if (blocked.value || loading.value) return;
+  if (clicks.value >= required.value) {
+    void proceed();
+    return;
+  }
   clicks.value += 1;
   if (clicks.value >= required.value) {
     void proceed();

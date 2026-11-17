@@ -1,6 +1,6 @@
 """新注册域名监控。
 
-方案 §4①-II：「对新注册 7 天以内的金融类相关域名自动启用 DGA 检测」。
+方案 §4①-II：「对新注册 7 天以内的品牌相关域名自动启用 DGA 检测」。
 
 关键工程决策：**「新注册域名」的获取是一个可插拔的外部依赖**，现实中
 需要付费情报源或 CT 日志，不能写死在代码里。因此这里定义
@@ -35,8 +35,12 @@ DEFAULT_MAX_AGE_DAYS = 7
 #: 默认可疑度门槛：低于该值的候选不产出告警，避免淹没人工审核。
 DEFAULT_MIN_SUSPICION = 35
 
-#: 默认金融类关键词（中英双语，覆盖方案中的「金融类相关域名」）。
-DEFAULT_FINANCE_KEYWORDS: tuple[str, ...] = (
+#: 默认行业关键词（中英双语）：高价值品牌集中出现的行业。
+#:
+#: 这里不是「只认金融」的白名单，而是新域相关性过滤的起点；部署方可以
+#: 通过 ``sector_keywords`` 追加自己的行业与品牌词。
+DEFAULT_SECTOR_KEYWORDS: tuple[str, ...] = (
+    # 金融与支付
     "bank",
     "banking",
     "finance",
@@ -65,6 +69,49 @@ DEFAULT_FINANCE_KEYWORDS: tuple[str, ...] = (
     "支付",
     "钱包",
     "财富",
+    # 电商与零售
+    "shop",
+    "store",
+    "mall",
+    "retail",
+    "ecommerce",
+    "market",
+    "商城",
+    "电商",
+    "购物",
+    # 通信、科技与游戏
+    "telecom",
+    "mobile",
+    "cloud",
+    "tech",
+    "game",
+    "gaming",
+    "通信",
+    "游戏",
+    # 医疗与保险
+    "health",
+    "medical",
+    "hospital",
+    "insurance",
+    "医疗",
+    "保险",
+    # 出行与物流
+    "travel",
+    "hotel",
+    "airline",
+    "flight",
+    "logistics",
+    "express",
+    "出行",
+    "物流",
+    # 教育与公共服务
+    "edu",
+    "university",
+    "gov",
+    "energy",
+    "power",
+    "教育",
+    "能源",
 )
 
 
@@ -165,7 +212,7 @@ class DomainWatcher:
         *,
         brand_domains: Sequence[str],
         keywords: Sequence[str] = (),
-        finance_keywords: Sequence[str] = DEFAULT_FINANCE_KEYWORDS,
+        sector_keywords: Sequence[str] = DEFAULT_SECTOR_KEYWORDS,
         max_age_days: int = DEFAULT_MAX_AGE_DAYS,
         min_suspicion: int = DEFAULT_MIN_SUSPICION,
         require_relevance: bool = True,
@@ -182,7 +229,7 @@ class DomainWatcher:
 
         self._brand_domains = tuple(brand_domains)
         self._keywords = tuple(keywords)
-        self._finance_keywords = tuple(finance_keywords)
+        self._sector_keywords = tuple(sector_keywords)
         self._max_age_days = max_age_days
         self._min_suspicion = min_suspicion
         self._require_relevance = require_relevance
@@ -273,8 +320,8 @@ class DomainWatcher:
         return max(0.0, (now - reference).total_seconds() / 86400.0)
 
     def _is_relevant(self, domain: str) -> bool:
-        """是否与「金融类或品牌」相关。"""
-        if contains_any(domain, self._finance_keywords):
+        """是否与「高价值行业或受保护品牌」相关。"""
+        if contains_any(domain, self._sector_keywords):
             return True
         if contains_any(domain, self._keywords):
             return True
@@ -286,9 +333,9 @@ class DomainWatcher:
 
 
 __all__ = [
-    "DEFAULT_FINANCE_KEYWORDS",
     "DEFAULT_MAX_AGE_DAYS",
     "DEFAULT_MIN_SUSPICION",
+    "DEFAULT_SECTOR_KEYWORDS",
     "DomainFeed",
     "DomainRecord",
     "DomainWatcher",

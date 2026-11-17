@@ -46,7 +46,7 @@ async function submit() {
   <section class="panel">
     <h2>提交仿冒网站举报</h2>
     <p class="notice">
-      请填写你遇到的疑似仿冒网址（例如冒充银行、券商、支付平台的登录页）。
+      请填写你遇到的疑似仿冒网址（例如冒充品牌、机构或服务平台的登录页）。
       我们只会使用你提交的网址与说明；你的 IP 不会被记录，仅保存带盐哈希用于防刷。
     </p>
 
@@ -56,7 +56,7 @@ async function submit() {
     </label>
     <label>
       <span>补充说明（选填，最多 2000 字）</span>
-      <textarea v-model="note" rows="4" maxlength="2000" placeholder="例如：冒充某银行登录页，要求输入卡号与密码" />
+      <textarea v-model="note" rows="4" maxlength="2000" placeholder="例如：冒充某品牌登录页，要求输入账号与密码" />
     </label>
     <label>
       <span>人机验证票据（高保护等级下需要，可由管理员提供）</span>

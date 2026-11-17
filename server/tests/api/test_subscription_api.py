@@ -233,7 +233,7 @@ def test_registration_grants_360_day_svip(
             "/api/v1/auth/register",
             json={
                 "slug": "acme",
-                "name": "Acme 金融",
+                "name": "Acme 集团",
                 "username": "owner",
                 "password": STRONG_PASSWORD,
                 "email": "owner@example.com",

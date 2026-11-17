@@ -14,6 +14,7 @@ import {
   api,
   apiUrl,
   formatTime,
+  getCsrfToken,
   type AssetView,
   type ListEntryView,
   type Page,
@@ -346,18 +347,31 @@ async function uploadDictionary(dryRun: boolean) {
     form.append('list_type', 'dictionary');
     form.append('dry_run', String(dryRun));
     form.append('reason', dictionaryForm.value.reason.trim());
+    // 直接走 fetch 是为了让浏览器自动带 multipart 边界；但凭据与 CSRF 仍必须
+    // 与共享 ApiClient 保持一致，否则企业构建（强制登录）下上传会被 401/403 拒绝。
+    const csrf = getCsrfToken();
     const response = await fetch(apiUrl('/admin/lists/import'), {
       method: 'POST',
       body: form,
-      credentials: 'omit',
+      credentials: 'same-origin',
+      headers: csrf ? { 'X-CSRF-Token': csrf } : undefined,
     });
-    const payload = (await response.json()) as {
+    const text = await response.text();
+    let payload: {
       error?: { message?: string };
       dry_run?: boolean;
       total?: number;
       added?: number;
       skipped?: number;
-    };
+    } = {};
+    try {
+      payload = text ? (JSON.parse(text) as typeof payload) : {};
+    } catch {
+      payload = {};
+    }
+    if (response.status === 401) {
+      globalThis.dispatchEvent?.(new CustomEvent('truesight:unauthorized'));
+    }
     if (!response.ok) throw new Error(payload.error?.message || `上传失败（HTTP ${response.status}）`);
     importNotice.value = payload.dry_run
       ? `预览：共 ${payload.total} 条，可新增 ${payload.added} 条，已存在 ${payload.skipped} 条（未写入）`
@@ -517,11 +531,11 @@ onActivated(load);
           </label>
           <label>
             <span>品牌名</span>
-            <input v-model="assetForm.label" type="text" placeholder="示例银行" />
+            <input v-model="assetForm.label" type="text" placeholder="示例品牌" />
           </label>
           <label>
             <span>品牌关键词（逗号分隔）</span>
-            <input v-model="assetForm.keywords" type="text" placeholder="示例, 示例银行, 投资" />
+            <input v-model="assetForm.keywords" type="text" placeholder="示例, 示例品牌, 会员" />
           </label>
           <div class="form-actions">
             <button
@@ -694,7 +708,7 @@ onActivated(load);
         <textarea
           v-model="dictionaryForm.values"
           rows="5"
-          placeholder="示例银行&#10;示例银行登录&#10;投资理财"
+          placeholder="示例品牌&#10;示例品牌登录&#10;会员中心"
         />
       </label>
       <label>

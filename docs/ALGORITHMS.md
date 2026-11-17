@@ -33,7 +33,7 @@
 
 实现：`server/app/engine/dga/screening.py`
 
-输入：候选域名 + 受保护品牌域名 + 品牌/金融关键词。输出 `DomainSignals`：
+输入：候选域名 + 受保护品牌域名 + 品牌/行业关键词。输出 `DomainSignals`：
 编辑距离、相似度、归一化熵、数字/连字符占比、同形异义字、混合文字系统、
 punycode、品牌词包含、可疑度与理由。
 
@@ -49,7 +49,7 @@ punycode、品牌词包含、可疑度与理由。
 | `mixed_script` | 20 | 混用多种文字系统 |
 | `punycode` | 10 | 域名以 `xn--` 形式出现 |
 | `brand_in_label` | 35 | 域名包含品牌词但不完全一致 |
-| `keyword_in_label` | 10 | 包含金融/品牌敏感关键词 |
+| `keyword_in_label` | 10 | 包含行业/品牌敏感关键词 |
 | `high_entropy` | 15 | 长度 ≥ 10 且归一化熵 ≥ 0.90 |
 | `digit_heavy` | 8 | 数字占比 > 15% |
 | `hyphenated` | 6 | 含连字符 |

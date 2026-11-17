@@ -351,7 +351,7 @@ def test_registration_creates_isolated_tenant(
 
     tenant, owner_user = service.register_tenant(
         slug="acme",
-        name="Acme 金融",
+        name="Acme 集团",
         username="owner",
         password="An0ther-Passw0rd!2026",
         email="acme-owner@example.com",
@@ -685,10 +685,10 @@ def test_profile_update_and_organization_guard(service: AccountService) -> None:
         display_name="品牌保护负责人",
         email="owner@example.com",
         email_code="000000",
-        organization_name="示例金融",
+        organization_name="示例集团",
     )
     assert updated["display_name"] == "品牌保护负责人"
-    assert updated["tenant"]["name"] == "示例金融"
+    assert updated["tenant"]["name"] == "示例集团"
 
     with pytest.raises(ForbiddenError):
         service.update_profile(analyst, organization_name="越权改名")

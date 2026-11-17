@@ -29,7 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
     """命令行参数（与源码运行的 ``scripts/run.ps1`` 保持同一语义）。"""
     parser = argparse.ArgumentParser(
         prog="TrueSight",
-        description=f"TrueSight / 明鉴 {__version__}（{RELEASE_STAGE}）—— 旁路式品牌仿冒防护",
+        description=f"TrueSight / 明鉴 {__version__}（{RELEASE_STAGE}）—— 旁路式仿冒检测防护",
     )
     parser.add_argument("--host", default=None, help="监听地址，默认 127.0.0.1")
     parser.add_argument("--port", type=int, default=None, help="监听端口，默认 8000")
