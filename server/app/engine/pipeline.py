@@ -48,6 +48,15 @@ from app.core.degradation import (
 from app.core.errors import CapabilityUnavailableError, ErrorCode, TrueSightError
 from app.core.logging import get_logger, log_event
 from app.db.enums import Intent, RiskLevel
+from app.engine.analyzers.brand_identity import (
+    BrandBaseline,
+    IdentitySignals,
+    PageIdentity,
+    analyze_identity,
+    extract_page_identity,
+    hash_bytes,
+)
+from app.engine.analyzers.rdap import RdapProvider, RdapSignals, analyze_rdap
 from app.engine.analyzers.ssl_icp import (
     IcpProvider,
     IcpSignals,
@@ -99,6 +108,7 @@ _AI_VERDICT_LABELS = {
 PENDING_NOTES: dict[Capability, str] = {
     Capability.RDAP_WHOIS: "未配置 RDAP/WHOIS 查询服务，本次未核查域名注册信息。",
     Capability.DNS_RESOLVE: "未配置 DNS 解析能力，本次未核查解析记录。",
+    Capability.BRAND_IDENTITY: "未配置品牌基线，本次未做品牌身份比对。",
     Capability.VISUAL_SIMILARITY: "未配置视觉相似度比对能力，本次未比对页面外观。",
     Capability.LLM_JUDGEMENT: "未配置大模型研判能力，本次未做智能研判。",
     Capability.REPORT_GENERATION: "未配置研判报告生成能力，本次未生成研判报告。",
@@ -141,6 +151,13 @@ class LlmJudgeProvider(Protocol):
     async def judge(self, *, domain: str, url: str, text: str) -> JudgementResult: ...
 
 
+@runtime_checkable
+class BrandBaselineProvider(Protocol):
+    """品牌基线提供者（实现可来自数据库缓存，测试可注入静态列表）。"""
+
+    def baselines(self) -> tuple[BrandBaseline, ...]: ...
+
+
 @dataclass(frozen=True, slots=True)
 class AttemptOutcome[T]:
     """一次能力尝试的结果。"""
@@ -175,7 +192,9 @@ class EngineAssessor:
         tls: TlsInspector | None = None,
         icp: IcpProvider | None = None,
         intel: ThreatIntelProvider | None = None,
+        rdap: RdapProvider | None = None,
         judge: LlmJudgeProvider | None = None,
+        brands: BrandBaselineProvider | None = None,
         settings: Settings | None = None,
     ) -> None:
         self._lists = lists
@@ -184,7 +203,10 @@ class EngineAssessor:
         self._tls = tls
         self._icp = icp
         self._intel = intel
+        self._rdap = rdap
         self._judge = judge
+        #: 品牌身份基线；未注入时不做身份比对，也不改变既有判定行为。
+        self._brands = brands
         #: 读取 ``ai.*`` 开关（运行中可热更新）；测试可省略，视为默认开启。
         self._settings = settings
 
@@ -200,6 +222,10 @@ class EngineAssessor:
             后台扫描与人工复核路径显式传 ``True``。
         """
         plan = build_plan(protection_level, self._registry)
+        if self._brands is not None and protection_level >= 2:
+            # 只有在确实注入了品牌基线时才把身份比对纳入计划：
+            # 未配置该能力的部署不应因此多出一条“跳过”说明，也不改变既有分值。
+            plan = _with_capability(plan, Capability.BRAND_IDENTITY)
 
         try:
             snapshot = self._lists.snapshot()
@@ -262,7 +288,18 @@ class EngineAssessor:
             )
             domain_signals = outcome.value
 
-        # 3) 威胁情报比对。
+        # 3) RDAP 注册信息：只走深检，避免把外部查询塞进 goto 的秒级预算。
+        rdap_signals: RdapSignals | None = None
+        if Capability.RDAP_WHOIS in plan.executable:
+            rdap_signals = await self._rdap_signals(
+                url,
+                allow_llm=allow_llm,
+                executed=executed,
+                skipped=skipped,
+                notes=notes,
+            )
+
+        # 4) 威胁情报比对。
         threat_intel_hit = False
         if Capability.THREAT_INTEL in plan.executable:
             intel = self._intel
@@ -292,7 +329,7 @@ class EngineAssessor:
                 )
                 threat_intel_hit = bool(outcome.value) if outcome.ok else False
 
-        # 4) 抓取 → 文本语义。
+        # 5) 抓取 → 文本语义。
         fetch_result: FetchResult | None = None
         if Capability.CRAWLER in plan.executable:
             fetcher = self._fetcher
@@ -350,7 +387,19 @@ class EngineAssessor:
                 if outcome.ok and outcome.value is not None:
                     extracted_doc, text_signals = outcome.value
 
-        # 5) TLS 证书 + ICP 备案。
+        # 5.5) 品牌身份比对：只有注入了基线且计划包含该能力时才执行。
+        #      它回答的是“它是否在复制品牌的登录页/资源”，而不是“有没有提到品牌”。
+        identity_signals: IdentitySignals | None = None
+        if Capability.BRAND_IDENTITY in plan.executable:
+            identity_signals = await self._brand_identity(
+                fetch_result,
+                allow_llm=allow_llm,
+                executed=executed,
+                skipped=skipped,
+                notes=notes,
+            )
+
+        # 6) TLS 证书 + ICP 备案。
         tls_signals: TlsSignals | None = None
         icp_signals: IcpSignals | None = None
         if Capability.SSL_ICP in plan.executable:
@@ -395,6 +444,8 @@ class EngineAssessor:
         result = score(
             ScoreInput(
                 domain_signals=domain_signals,
+                rdap_signals=rdap_signals,
+                identity_signals=identity_signals,
                 text_signals=text_signals,
                 tls_signals=tls_signals,
                 icp_signals=icp_signals,
@@ -402,7 +453,7 @@ class EngineAssessor:
             )
         )
 
-        # 6) AI 复核（仅可疑灰区；详见 app/engine/judgement.py）。
+        # 7) AI 复核（仅可疑灰区；详见 app/engine/judgement.py）。
         if allow_llm or Capability.LLM_JUDGEMENT in plan.executable:
             result = await self._apply_ai_judgement(
                 result=result,
@@ -415,7 +466,7 @@ class EngineAssessor:
                 notes=notes,
             )
 
-        # 7) 计划内但本部署未接入的能力，逐项如实标记为「已跳过」。
+        # 8) 计划内但本部署未接入的能力，逐项如实标记为「已跳过」。
         #    必须放在 AI 复核之后：否则 LLM_JUDGEMENT 会先被记成「未配置」，
         #    即使随后真的执行了，也会在依据里留下一条错误的降级说明。
         self._settle_plan(plan.executable, executed=executed, skipped=skipped, notes=notes)
@@ -452,6 +503,8 @@ class EngineAssessor:
                 "skip_reasons": list(plan.reasons),
                 "score": result.as_dict(),
                 "domain": domain_signals.as_dict() if domain_signals else None,
+                "rdap": rdap_signals.summary() if rdap_signals else None,
+                "identity": identity_signals.as_dict() if identity_signals else None,
                 "text": text_signals.summary() if text_signals else None,
                 "tls": tls_signals.summary() if tls_signals else None,
                 "icp": icp_signals.summary() if icp_signals else None,
@@ -749,6 +802,174 @@ class EngineAssessor:
         )
         return extracted, signals
 
+    async def _brand_identity(
+        self,
+        fetch_result: FetchResult | None,
+        *,
+        allow_llm: bool,
+        executed: set[Capability],
+        skipped: set[Capability],
+        notes: list[str],
+    ) -> IdentitySignals | None:
+        """比对候选页面与品牌基线；任何缺失都显式记为跳过，而不是默认安全。"""
+        provider = self._brands
+        if provider is None:
+            self._mark(
+                Capability.BRAND_IDENTITY,
+                False,
+                executed=executed,
+                skipped=skipped,
+                notes=notes,
+                note="未配置品牌基线，本次未做身份比对。",
+            )
+            return None
+
+        try:
+            baselines = provider.baselines()
+        except TrueSightError as error:
+            log_event(
+                logger,
+                logging.WARNING,
+                "品牌基线读取失败，本次未做身份比对",
+                error_code=error.code.value,
+            )
+            self._mark(
+                Capability.BRAND_IDENTITY,
+                False,
+                executed=executed,
+                skipped=skipped,
+                notes=notes,
+                note="品牌基线读取失败，本次未做身份比对。",
+            )
+            return None
+
+        if not baselines:
+            self._mark(
+                Capability.BRAND_IDENTITY,
+                False,
+                executed=executed,
+                skipped=skipped,
+                notes=notes,
+                note="尚未采集任何品牌基线，本次未做身份比对。",
+            )
+            return None
+        if fetch_result is None:
+            self._mark(
+                Capability.BRAND_IDENTITY,
+                False,
+                executed=executed,
+                skipped=skipped,
+                notes=notes,
+                note="未取得页面内容，本次未做品牌身份比对。",
+            )
+            return None
+
+        page = extract_page_identity(fetch_result.text, fetch_result.final_url)
+        asset_hashes = await self._candidate_asset_hashes(page, allow_llm=allow_llm)
+        signals = analyze_identity(page, baselines, candidate_asset_hashes=asset_hashes)
+
+        self._mark(
+            Capability.BRAND_IDENTITY,
+            True,
+            executed=executed,
+            skipped=skipped,
+            notes=notes,
+            note="",
+        )
+        if not signals.applicable:
+            notes.append(signals.reasons[0] if signals.reasons else "品牌基线缺少可比对特征。")
+        elif not asset_hashes and any(
+            baseline.favicon_hashes or baseline.logo_hashes for baseline in baselines
+        ):
+            notes.append("未取得候选站点图标字节，视觉比对降级为资源路径比对。")
+        return signals
+
+    async def _candidate_asset_hashes(
+        self, page: PageIdentity, *, allow_llm: bool
+    ) -> tuple[str, ...]:
+        """深检路径下抓取候选页面的 favicon/Logo 字节，用于图片哈希比对。
+
+        为什么只在深检（``allow_llm=True``）做：``goto`` 有秒级预算，
+        多抓两张图片会把一次正常跳转拖成超时；模板与资源证据在快路径仍然有效。
+        """
+        if not allow_llm or self._fetcher is None:
+            return ()
+        fetch_asset = getattr(self._fetcher, "fetch_asset", None)
+        if not callable(fetch_asset):
+            return ()
+        hashes: list[str] = []
+        for url in tuple(page.favicon_urls) + tuple(page.logo_urls):
+            if len(hashes) >= 2:
+                break
+            if not url.startswith(("http://", "https://")):
+                continue
+            try:
+                payload, _content_type = await fetch_asset(url, max_bytes=262_144)
+            except (TrueSightError, TimeoutError):
+                continue
+            if payload:
+                hashes.append(hash_bytes(payload))
+        return tuple(hashes)
+
+    async def _rdap_signals(
+        self,
+        url: UrlInfo,
+        *,
+        allow_llm: bool,
+        executed: set[Capability],
+        skipped: set[Capability],
+        notes: list[str],
+    ) -> RdapSignals | None:
+        """查询 RDAP 注册信息；只有深检路径执行，实时判定明确跳过。"""
+        provider = self._rdap
+        if provider is None:
+            self._mark(
+                Capability.RDAP_WHOIS,
+                False,
+                executed=executed,
+                skipped=skipped,
+                notes=notes,
+                note="未配置 RDAP 查询服务，本次未核查注册信息。",
+            )
+            return None
+        if not allow_llm:
+            self._mark(
+                Capability.RDAP_WHOIS,
+                False,
+                executed=executed,
+                skipped=skipped,
+                notes=notes,
+                note="实时判定预算内未查询 RDAP，本次未核查注册信息。",
+            )
+            return None
+
+        outcome = await self._attempt(
+            Capability.RDAP_WHOIS,
+            lambda: provider.lookup(url.host),
+            failure_note="RDAP 查询失败，本次未核查注册信息。",
+            provider_level=True,
+        )
+        if not outcome.ok or outcome.value is None:
+            self._mark(
+                Capability.RDAP_WHOIS,
+                False,
+                executed=executed,
+                skipped=skipped,
+                notes=notes,
+                note=outcome.note or "RDAP 未返回注册记录，本次未核查注册信息。",
+            )
+            return None
+
+        self._mark(
+            Capability.RDAP_WHOIS,
+            True,
+            executed=executed,
+            skipped=skipped,
+            notes=notes,
+            note="",
+        )
+        return analyze_rdap(outcome.value)
+
     async def _tls_signals(self, url: UrlInfo, snapshot: ListSnapshot) -> TlsSignals:
         """执行 TLS 握手并翻译为风险信号。"""
         inspector = self._tls
@@ -792,6 +1013,19 @@ class EngineAssessor:
             executed_capabilities=(),
             skipped_capabilities=tuple(_names(plan.skipped)),
         )
+
+
+def _with_capability(plan: ExecutionPlan, capability: Capability) -> ExecutionPlan:
+    """把一项“按需启用”的能力追加进执行计划（已存在时原样返回）。"""
+    if capability in plan.requested:
+        return plan
+    return ExecutionPlan(
+        protection_level=plan.protection_level,
+        requested=(*plan.requested, capability),
+        executable=(*plan.executable, capability),
+        skipped=plan.skipped,
+        reasons=plan.reasons,
+    )
 
 
 def _crawler_failure_note(error: TrueSightError) -> str:

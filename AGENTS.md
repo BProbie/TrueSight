@@ -64,6 +64,14 @@ npm run dev:admin      # 开发服务 5174（/api 代理到 8000）
    密钥只可写入不可读回。
 6. **公网模式不落原始数据**：`public` 模式下只消费脱敏投影表；管理接口只在 `local` 模式挂载。
 7. **不要吞掉取消**：任何兜底链先 `except asyncio.CancelledError: raise`（否则上层超时形同虚设）。
+8. **版本号只由用户决定**：不得自行升级、修改或「顺手」同步版本号；只有用户明确要求时才变更，
+   且必须同步后端 `__version__`、`pyproject.toml`、`uv.lock`、前端工作区与版本断言。
+   当前版本 **1.2.0** 已由用户确认保留，不得回退，也不得再次擅自提升。
+9. **任务前先同步远端，且绝不自动推送**：每次用户发布任务后，先执行
+   `git fetch --all --prune`（工作区干净时可用 `git pull --ff-only` 快进）检查上游；
+   有更新时先阅读 `git log` / `git diff` 了解变更再继续，无更新则直接继续。
+   本地有未提交改动时不得用 `git pull` 强行覆盖工作区。**禁止自动 `git push`**，
+   也禁止自动改写远端历史。
 
 ## 四、结构地图（改哪里）
 
@@ -76,11 +84,14 @@ npm run dev:admin      # 开发服务 5174（/api 代理到 8000）
 | 日志与错误 | `app/core/logging.py`（用 `log_event`）、`app/core/errors.py` |
 | 安全响应头 / 客户端 IP | `app/core/http_security.py`、`app/utils/net.py`（XFF 只在受信代理后采信） |
 | 安全设计与加固文档 | `docs/SECURITY-ARCHITECTURE.md`、`ANTI-BYPASS.md`、`HARDENING.md`、`EXTENSIBILITY.md` |
+| 模块层级 / 依赖方向 | `docs/PROJECT-MAP.md` |
+| 已完成 / 待做 / 明确不做 | `docs/ROADMAP.md` |
 | 界面操作说明 / 使用教程 | `docs/USAGE.md`（改页面按钮、文案或流程时同步） |
 | 层级降级 / 熔断 | `app/core/degradation.py`（`Capability` → 保护等级计划） |
 | 域名层检测 | `app/engine/dga/`（生成 / 筛查 / 新域监控） |
 | 抓取与合规 | `app/engine/crawler/`（robots、逐跳 SSRF、体积上限） |
-| 文本 / 证书 / 备案 | `app/engine/analyzers/` |
+| 文本 / 证书 / 备案 / 品牌身份 / RDAP | `app/engine/analyzers/`（`brand_identity.py` 负责模板、资源与图标哈希；`rdap.py` 负责深检注册信息） |
+| 品牌基线采集与持久化 | `app/services/brand_profiles.py`、`app/api/local/brands.py` |
 | 评分与阈值 | `app/engine/scoring/`（改权重必须写清标定依据） |
 | 报告生成 | `app/engine/reporting/`（大模型优先，模板兜底） |
 | 证据链 | `app/engine/forensics/` |
@@ -100,13 +111,16 @@ npm run dev:admin      # 开发服务 5174（/api 代理到 8000）
 
 ## 五、改动的标准路径
 
+0. 先按铁律 9 检查远端更新：有更新先读懂，再决定是否影响本次改动；
 1. 想清属于哪一层与**为什么**（真实问题是什么、失败时怎么降级）；
 2. 写测试（正常路径 + 失败降级路径 + 边界）；
 3. 实现（遵守下面的约定）；
 4. `powershell -File scripts/verify.ps1` 全绿；
 5. 行为变化 → 更新 [CHANGELOG.md](CHANGELOG.md) 的「未发布」段；
    接口变化 → 更新 [docs/API.md](docs/API.md)；
-   新增能力/阈值 → 更新 [docs/DETECTION.md](docs/DETECTION.md)。
+   新增能力/阈值 → 更新 [docs/DETECTION.md](docs/DETECTION.md)；
+   方案/进度变化 → 更新 [docs/ROADMAP.md](docs/ROADMAP.md)；
+   模块增删 → 更新 [docs/PROJECT-MAP.md](docs/PROJECT-MAP.md)。
 
 ## 六、代码与文档约定
 
@@ -145,4 +159,15 @@ npm run dev:admin      # 开发服务 5174（/api 代理到 8000）
 - [ ] 失败路径**降级可见**；
 - [ ] 没有新增密钥/明文外泄点；
 - [ ] 受影响的文档与 CHANGELOG 已同步更新；
+- [ ] 未擅自修改版本号（除用户明确要求）；
+- [ ] 未自动 `git push`，且任务开始时已检查远端更新；
 - [ ] 改动范围与用户请求一致（没有顺手重构无关代码）。
+
+## 九、记忆与协作（给 AI 代理）
+
+* **开工前**：如果运行环境提供项目记忆 / 用户画像，先读取；再按铁律 9 检查远端更新。
+  记忆与仓库文档冲突时，以 `AGENTS.md`、`README.md` 与 `docs/` 为准，并顺手修正记忆。
+* **收尾时**：把可复用的项目规则、约束与踩坑写回项目记忆；把用户偏好、验收标准与
+  明确说过的「不要做什么」写回用户画像。
+* **不要写入记忆**：密钥与凭据、原始日志、临时调试输出、一次性的任务进度、目录清单。
+* 记忆是为了减少重复沟通，不是替代代码与文档；能落到仓库里的约定，优先写进仓库。

@@ -7,15 +7,16 @@
 外链拦截（`/api/v1/goto`）是延迟最低的入口，但不是唯一入口：后台周期扫描与人工举报
 共用同一套检测引擎，三类来源最终汇入统一的命中记录、证据链与处置流程。
 
-![version](https://img.shields.io/badge/version-1.1.5-blue)
-![tests](https://img.shields.io/badge/tests-1352%20passed-brightgreen)
+![version](https://img.shields.io/badge/version-1.2.0-blue)
+![tests](https://img.shields.io/badge/tests-1396%20passed-brightgreen)
 ![lint](https://img.shields.io/badge/ruff-clean-brightgreen)
 ![python](https://img.shields.io/badge/python-3.12-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 
-> **版本说明**：当前为 **1.1.5**——修复拦截确认页在失败后「按钮点了没反应」的问题；
-> 词典导入补齐会话凭据与 CSRF；A 端到期时间与公告生效时间改为本地可读格式；
-> 项目定位统一为「仿冒检测防护系统」。
+> **版本说明**：当前为 **1.2.0**——新增「品牌身份基线」：可采集官方页面的模板、独有资源与图标哈希，
+> 检测时与候选站点比对，并用身份闸门区分「品牌被提及」与「品牌被冒用」；
+> 结论新增证据覆盖度 `confidence`；后续增量补充 RDAP 新域信号与文本伪装识别
+> （NFKC/零宽字符/同形字/隐藏文案）；同时修复拦截确认重试、词典导入凭据等问题。
 
 ---
 
@@ -108,7 +109,7 @@ curl.exe -s "http://127.0.0.1:8000/api/v1/dashboard?days=7"
 <http://127.0.0.1:8000/admin/> → 「名单」加一个品牌资产 → 「服务」页点「立即执行」跑一轮扫描
 → 「日志」页看命中详情与报告。完整演示脚本见 [docs/FAQ.md 第十二节](docs/FAQ.md#十二怎么演示最省事)。
 
-**跑一遍质量门禁**（与 CI 同款：静态检查 + 1352 项测试 + 前端构建）：
+**跑一遍质量门禁**（与 CI 同款：静态检查 + 1396 项测试 + 前端构建）：
 
 ```powershell
 powershell -File scripts/verify.ps1
@@ -227,7 +228,7 @@ server/        FastAPI 服务端（单代码库双模式：local 全功能 / pub
   app/api/       路由（public / local 管理后台 / platform A 端 / open 开放情报）
   app/scheduler/ 周期任务编排与调度接线
   app/web.py     前端静态产物挂载
-  tests/         1352 项测试（与 app 结构镜像）
+  tests/         1396 项测试（与 app 结构镜像）
 frontend/      Vue 3 三前端（npm workspaces + Vite + TS）
   apps/web-client/     公网侧：仿冒态势 / 提交举报 / 拦截提示
   apps/admin-console/  B 端管理后台（含登录、订阅、公告）
@@ -235,8 +236,8 @@ frontend/      Vue 3 三前端（npm workspaces + Vite + TS）
   packages/shared/     共用的 API 客户端、类型契约、中文标签映射
 deploy/        Dockerfile（多阶段）· docker-compose · nginx 示例 · 部署清单
 scripts/       bootstrap · launch · run · verify · build-exe · build-elf · uv-sync（含跨平台依赖自检）
-docs/          使用教程 / 架构 / 检测 / 现状 / 算法 / 全流程 / 创新点 / 安全架构 / 防绕过 /
-               加固 / 扩展 / 接口 / 数据与隐私 / 开发 / 部署 / FAQ
+docs/          使用教程 / 架构 / 结构地图 / 路线图 / 检测 / 现状 / 算法 / 全流程 / 创新点 /
+               安全架构 / 防绕过 / 加固 / 扩展 / 接口 / 数据与隐私 / 开发 / 部署 / FAQ
 ```
 
 ---
@@ -249,6 +250,8 @@ docs/          使用教程 / 架构 / 检测 / 现状 / 算法 / 全流程 / �
 | 按界面逐页学会日常使用 | [docs/USAGE.md](docs/USAGE.md) |
 | 账号登录、套餐订阅、A 端与构建隔离 | [docs/PLATFORM.md](docs/PLATFORM.md) |
 | 看懂整体怎么运作 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) |
+| 看清模块层级、依赖方向与改哪里 | [docs/PROJECT-MAP.md](docs/PROJECT-MAP.md) |
+| 知道已完成、待做与明确不做 | [docs/ROADMAP.md](docs/ROADMAP.md) |
 | 搞清检测能力与评分怎么标定 | [docs/DETECTION.md](docs/DETECTION.md) |
 | 知道现在有什么、哪些没做、边界在哪 | [docs/STATUS.md](docs/STATUS.md) |
 | 看懂算法公式与标定逻辑 | [docs/ALGORITHMS.md](docs/ALGORITHMS.md) |
@@ -271,7 +274,7 @@ docs/          使用教程 / 架构 / 检测 / 现状 / 算法 / 全流程 / �
 
 | 约束 | 守门方式 |
 | --- | --- |
-| 每个模块先有全绿测试才进下一个模块 | 1352 项测试；`scripts/verify.ps1` 一键复现 |
+| 每个模块先有全绿测试才进下一个模块 | 1396 项测试；`scripts/verify.ps1` 一键复现 |
 | 测试绝不访问真实网络 | 注入假抓取器 / 假证书检查器 / 假简历源，或用 `respx` 打桩 |
 | 外部失败归一化为项目错误类型 | `app/core/errors.py`；上层不认识 httpx/sqlalchemy 异常 |
 | 降级必须可见 | 计划内能力必然落在 executed ∪ skipped（有专门用例） |

@@ -54,6 +54,7 @@ class Capability(enum.StrEnum):
     # -- L1 静态内容层 --
     CRAWLER = "crawler"
     TEXT_SEMANTIC = "text_semantic"
+    BRAND_IDENTITY = "brand_identity"
     SSL_ICP = "ssl_icp"
 
     # -- L2 多模态层 --
@@ -73,6 +74,7 @@ CAPABILITY_LABELS: dict[Capability, str] = {
     Capability.THREAT_INTEL: "威胁情报比对",
     Capability.CRAWLER: "页面抓取",
     Capability.TEXT_SEMANTIC: "文本语义分析",
+    Capability.BRAND_IDENTITY: "品牌身份比对",
     Capability.SSL_ICP: "证书与备案核验",
     Capability.VISUAL_SIMILARITY: "视觉相似度比对",
     Capability.LLM_JUDGEMENT: "AI 研判",
@@ -88,6 +90,7 @@ CAPABILITY_TIER: dict[Capability, CapabilityTier] = {
     Capability.THREAT_INTEL: CapabilityTier.DOMAIN,
     Capability.CRAWLER: CapabilityTier.CONTENT,
     Capability.TEXT_SEMANTIC: CapabilityTier.CONTENT,
+    Capability.BRAND_IDENTITY: CapabilityTier.CONTENT,
     Capability.SSL_ICP: CapabilityTier.CONTENT,
     Capability.VISUAL_SIMILARITY: CapabilityTier.MULTIMODAL,
     Capability.LLM_JUDGEMENT: CapabilityTier.MULTIMODAL,

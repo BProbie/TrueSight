@@ -1,6 +1,6 @@
 # 项目现状、能力边界与改进清单
 
-> 快照时间：2026-11-17 · 版本 `1.1.5` · 后端 **1352 项测试**全绿。
+> 快照时间：2026-12-03 · 版本 `1.2.0` · 后端 **1396 项测试**全绿。
 > 这篇文档回答三个问题：**现在有什么、哪些只是条件可用、哪些明确没做**。
 
 ## 一、一句话现状
@@ -16,8 +16,9 @@ TrueSight 已经是一条可运行、可解释、可降级的本地流水线：
 | --- | --- | --- | --- |
 | 出站判定 | `GET /api/v1/goto` 放行 / 确认页 / 拦截 / JSON 裁决 | [API](API.md#1-出站跳转中转-get-apiv1goto) | 依赖目标站点可达；受 2500ms 预算约束 |
 | 安全 | CSP/安全响应头、SSRF 逐跳、签名票据、限流、人机验证、受信代理、登录/会话/CSRF | [SECURITY-ARCHITECTURE](SECURITY-ARCHITECTURE.md)、[PLATFORM](PLATFORM.md) | 租户角色已落地；检测数据表尚未全量按租户隔离 |
-| 域名层 | 形近候选生成、可疑度筛查、新域监控框架 | `app/engine/dga/` | 候选生成有上限；不是全量 DNS 测绘 |
-| 内容层 | robots 遵从、逐跳 SSRF、体积上限、文本语义 | `app/engine/crawler/`、`analyzers/text_semantic.py` | robots 禁止时明确跳过 |
+| 域名层 | 形近候选生成、可疑度筛查、新域监控框架、RDAP 新域年龄（深检） | `app/engine/dga/`、`analyzers/rdap.py` | 候选生成有上限；RDAP 只在深检查询，失败/404 明确跳过 |
+| 内容层 | robots 遵从、逐跳 SSRF、体积上限、文本语义、NFKC/零宽/同形字归一化、隐藏文案检测 | `app/engine/crawler/`、`analyzers/text_semantic.py` | robots 禁止时明确跳过；隐藏文案只在命中品牌/凭证时计分 |
+| 品牌身份 | 官方基线采集（登录页模板、独有资源、统计 ID、客服账号、图标哈希）；候选页面身份比对；身份闸门与下限 | `analyzers/brand_identity.py`、`services/brand_profiles.py` | 视觉为精确哈希/资源路径，尚无感知哈希与整页截图 |
 | 证书/备案 | TLS 证书特征；ICP 查询接口 | `analyzers/ssl_icp.py` | ICP 默认无 provider，明确降级 |
 | 评分 | 分层加权 + 策略下限 + 风险等级/意图 | `engine/scoring/` | 权重是标定值，需真实样本持续校准 |
 | AI | 可疑灰区复核（35–59 分，最多 +20，只升不降）；报告生成 | `engine/judgement.py`、`engine/reporting/` | 未配置模型时明确降级，不伪造结论 |
@@ -107,3 +108,5 @@ TrueSight 已经是一条可运行、可解释、可降级的本地流水线：
 | P2 | 打包体积优化（onedir / 裁剪依赖） | 分发体验 |
 
 > 这份清单不是承诺，而是**当前代码与真实生产之间还差什么**的诚实记录。
+> 按阶段拆分的「已完成 / 待做 / 明确不做」见 [ROADMAP](ROADMAP.md)；
+> 模块层级与依赖方向见 [PROJECT-MAP](PROJECT-MAP.md)。

@@ -306,6 +306,18 @@ A 端设置页在「正式服务 + 配置 stub」时给出醒目告警，运维�
 * 评分只升不降：确认过的结论不会因为一次重扫失败而变弱；
 * 新域监控的行业词表不是「只认金融」：默认覆盖电商、通信、医疗、教育等行业，
   部署方可以追加自己的行业词（`sector_keywords`）。
+* 品牌身份比对（`brand_identity`）只在**已采集基线**时进入计划：候选页面的表单模板、
+  独有资源与图标哈希与官方基线比对；没有基线、没抓到页面或没有可比特征时明确跳过，
+  不会把“没得比”当成“比对通过”。
+* 身份闸门是“品牌提及 ≠ 品牌冒用”的落点：已完成比对但未命中复制证据时封顶 34；
+  身份命中但其它层很弱时下限 35。两者都以正/负权因子出现，保持分数可加总。
+* `confidence` 是“计划内能力实际执行比例”，不是概率；低置信度时 SAFE 只表示
+  “未发现证据”，不表示“已确认安全”。
+* RDAP 只在深检路径（后台扫描/人工复核）查询并缓存 6 小时；`goto` 快路径明确记录
+  “未查询”，不把外部注册局查询塞进秒级预算。注册 <30 天为强信号，90 天内中等。
+* 文本匹配前做 NFKC、零宽字符清理与常见同形字映射，展示与报告仍保留原文；
+  隐藏文案（`display:none` / `hidden` / `font-size:0`）单独提取，只在命中品牌、
+  凭证或投资话术时计分，避免把正常隐藏菜单当成恶意。
 
 ### 5.6 处置、证据与报告
 
@@ -350,6 +362,11 @@ A 端设置页在「正式服务 + 配置 stub」时给出醒目告警，运维�
 | 「验证码已发送」但用户没收到 | `stub` 不真正发送；strict 缺发送渠道时 `delivered=false` | 共享组件按 `mode`/`delivered` 分三种提示：演示模式/已送达/未能发送；正式服务强制 strict 并告警 | `test_formal_service_forces_strict_even_if_configured_stub` |
 | 拦截确认页提交失败后按钮「点了没反应」 | 确认次数已点满，事件处理直接返回，没有再次提交 | 次数已满时再次点击直接重试，不再要求用户回到原链接 | 前端构建 + 手工验收 |
 | 企业构建下词典文件导入返回 401/403 | 上传走原生 `fetch`，`credentials: 'omit'` 且未带 CSRF 头 | 改为 `same-origin` 凭据并附带 `X-CSRF-Token`；401 时通知外壳重新登录 | 前端构建 + 企业模式验收 |
+| 新闻/教程页仅因出现品牌词被判高危 | 关键词/域名层分数相加，没有“身份复制”证据 | 品牌身份比对 + `identity_gate` 封顶 34 | `test_news_mention_is_not_identity_copy`、`test_identity_not_matched_caps_keyword_driven_score` |
+| 纯图片克隆页无法提取文本而漏判 | 只有文本/域名规则，没有视觉证据 | 深检抓取 favicon/Logo 字节做哈希比对；命中时 `identity_floor` 至少到可疑 | `test_image_only_clone_is_matched_by_icon_hash` |
+| 零宽字符/同形字绕过品牌关键词 | 匹配前没有归一化 | NFKC + 零宽清理 + 同形字映射；展示保留原文 | `test_zero_width_brand_is_detected_as_obfuscation`、`test_homoglyph_brand_is_detected_after_normalization` |
+| 页面把品牌/凭证文案藏在 `display:none` 里 | 只提取可见文本，隐藏文案被丢弃 | 单独提取隐藏文本；命中品牌/凭证/投资话术时加分 | `test_hidden_brand_and_credential_text_is_flagged` |
+| `goto` 因查询 RDAP 被拖慢 | 外部注册局延迟不可控 | RDAP 只走深检、6 小时缓存；快路径显式跳过 | `test_deep_path_uses_rdap_and_live_path_skips_it` |
 
 ---
 

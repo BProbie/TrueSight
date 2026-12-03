@@ -29,6 +29,7 @@ from app.core.degradation import CapabilityRegistry
 from app.core.logging import get_logger, log_event
 from app.core.security import SecurityServices
 from app.db.session import Database
+from app.engine.analyzers.rdap import HttpRdapProvider
 from app.engine.analyzers.ssl_icp import DefaultTlsInspector, NullIcpProvider
 from app.engine.contracts import SiteAssessor
 from app.engine.crawler.fetcher import SafeFetcher
@@ -43,6 +44,7 @@ from app.scheduler.service import SchedulerService
 from app.services.abuse import AbuseService, build_abuse_service
 from app.services.accounts import AccountService
 from app.services.admin import AdminService
+from app.services.brand_profiles import BrandProfileRepository, BrandProfileService
 from app.services.dashboard import DashboardService
 from app.services.disposition import DispositionService
 from app.services.evidence import EvidenceCollector
@@ -72,7 +74,10 @@ class AppContext:
     security: SecurityServices
     registry: CapabilityRegistry
     ssrf_guard: SsrfGuard
+    #: 名单读取与缓存（受保护资产、黑白名单）。
     lists: ListRepository
+    #: 品牌身份基线（官方模板/资源/图标哈希）的读取与采集。
+    brands: BrandProfileService
     assessor: SiteAssessor
     findings: FindingRecorder
     goto: GotoService
@@ -177,6 +182,7 @@ def build_context(
     effective_ssrf = ssrf_guard or SsrfGuard.from_settings(settings)
     lists = ListRepository(database)
     findings = FindingRecorder(database)
+    brand_repository = BrandProfileRepository(database)
 
     # 引导期注册表：报告生成与检测内 AI 研判共用同一份，避免重复建 HTTP 客户端。
     # 数据库版本在建表后由 lifespan 通过 ``reload_models`` 热替换。
@@ -189,6 +195,8 @@ def build_context(
         # 引擎的外部依赖全部在这里装配：抓取器共用同一个 SSRF 裁决器，
         # 保证「首跳校验」与「逐跳校验」用的是同一套规则。
         engine_fetcher = SafeFetcher(settings=settings, ssrf_guard=effective_ssrf)
+        # RDAP 与页面抓取共用同一个出站安全边界；只在深检路径真正查询。
+        rdap_provider = HttpRdapProvider(fetcher=engine_fetcher)
         effective_assessor = EngineAssessor(
             lists=lists,
             registry=registry,
@@ -196,6 +204,9 @@ def build_context(
             tls=DefaultTlsInspector(timeout=settings.crawler.timeout_seconds),
             # 备案查询默认「明确不可用」：宁可不给结论，也不假装查过（见 ssl_icp 模块说明）。
             icp=NullIcpProvider(),
+            rdap=rdap_provider,
+            # 品牌身份基线：未采集任何基线时不改变既有判定，只按计划显式跳过。
+            brands=brand_repository,
             # AI 研判：只对可疑灰区调用，开关与超时可在设置页热更新。
             judge=LlmJudge(registry=bootstrap_registry, settings=settings),
             settings=settings,
@@ -220,6 +231,11 @@ def build_context(
         abuse=abuse,
     )
     settings_store = SettingsStore(settings=settings, database=database)
+    brand_profiles = BrandProfileService(
+        database=database,
+        repository=brand_repository,
+        fetcher=engine_fetcher,
+    )
     # 测试模式先于账号服务构造：验证码校验需要读取该开关。
     test_mode = ServiceModeService(database=database)
     accounts = AccountService(settings=settings, database=database, test_mode=test_mode)
@@ -256,6 +272,7 @@ def build_context(
         registry=registry,
         ssrf_guard=effective_ssrf,
         lists=lists,
+        brands=brand_profiles,
         assessor=effective_assessor,
         findings=findings,
         goto=GotoService(

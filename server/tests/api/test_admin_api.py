@@ -1304,7 +1304,7 @@ def test_public_mode_hides_log_export(public_client: TestClient) -> None:
 def test_updates_reports_self_checks(admin_client: TestClient) -> None:
     payload = admin_client.get("/api/v1/admin/updates").json()
 
-    assert payload["version"] == "1.1.5"
+    assert payload["version"] == "1.2.0"
     assert payload["stage"] == "stable"
     assert payload["mode"] == "local"
     assert payload["checks"]

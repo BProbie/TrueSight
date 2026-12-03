@@ -70,6 +70,18 @@ class SiteAssessment:
         """是否判定为「未发现仿冒」。"""
         return self.verdict is Verdict.SAFE
 
+    @property
+    def confidence(self) -> int:
+        """本次结论的证据覆盖度（0-100）。
+
+        分母是「计划内能力」，分子是「真正执行的能力」。它不是概率，而是
+        “这次到底查了多少”的透明指标：低置信度时调用方不应把 SAFE 当成绝对安全。
+        """
+        total = len(self.executed_capabilities) + len(self.skipped_capabilities)
+        if total <= 0:
+            return 100
+        return round(len(self.executed_capabilities) * 100 / total)
+
     def summary(self) -> dict[str, Any]:
         """脱敏后的摘要（不含原始证据），可直接对外返回。"""
         return {
@@ -80,6 +92,7 @@ class SiteAssessment:
             "intent": self.intent.value,
             "reasons": list(self.reasons),
             "degraded": self.degraded,
+            "confidence": self.confidence,
             "skipped_capabilities": list(self.skipped_capabilities),
         }
 

@@ -77,6 +77,7 @@
     "intent": "phishing",
     "reasons": ["域名包含品牌词但换用 .top 顶级域", "页面要求输入密码"],
     "degraded": true,
+    "confidence": 80,
     "skipped_capabilities": ["rdap_whois", "dns_resolve"]
   }
 }
@@ -318,6 +319,9 @@ missing_purposes / features / fallbacks / steps`，让前端可以直接引导�
 | PUT | `/api/v1/admin/assets/{id}` | 改域名/品牌名/关键词/启停/备注；改域名会做唯一性校验并同步白名单身份 |
 | POST | `/api/v1/admin/assets/{id}/disable` | 停用资产（保留在册，随时可恢复） |
 | DELETE | `/api/v1/admin/assets/{id}?confirm=true` | 删除资产。**必须显式 `confirm=true`**，否则返回 400；删除会同时移除白名单身份，审计保留删除前快照 |
+| GET | `/api/v1/admin/brand-profiles` | 品牌身份基线列表（模板、资源、图标哈希计数；不回传页面正文或图片） |
+| POST | `/api/v1/admin/brand-profiles` | `{domain, source_url?, aliases?[]}`：采集或更新基线；`source_url` 留空用 `https://域名/`，且必须属于该受保护资产或其子域 |
+| DELETE | `/api/v1/admin/brand-profiles/{domain}?confirm=true` | 删除基线，**必须显式 `confirm=true`**；删除后该资产退回仅关键词判定 |
 | GET | `/api/v1/admin/lists` | 名单条目，可按 `list_type` 过滤（`whitelist/blacklist/dictionary`）；白名单视图额外包含 `source=protected_asset` 的只读合成行（受保护资产自动成为白名单成员） |
 | POST | `/api/v1/admin/lists` | 新增条目 |
 | PUT | `/api/v1/admin/lists/{id}` | 改值/启停/理由/过期时间（改值会做同类别唯一性校验） |

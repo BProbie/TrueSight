@@ -79,6 +79,27 @@ class ProviderUpdateRequest(_Request):
 
 
 # ---------------------------------------------------------------------------
+# 品牌身份基线
+# ---------------------------------------------------------------------------
+
+
+class BrandProfileCaptureRequest(_Request):
+    """采集（或重新采集）某受保护域名的官方身份基线。"""
+
+    domain: str = Field(min_length=1, max_length=255, description="受保护域名，例如 example.com")
+    source_url: str = Field(
+        default="",
+        max_length=1024,
+        description="采集页面；留空默认使用 https://域名/，必须是该资产或其子域",
+    )
+    aliases: list[str] = Field(
+        default_factory=list,
+        max_length=20,
+        description="补充的品牌别名（选填；资产展示名与关键词会自动合并）",
+    )
+
+
+# ---------------------------------------------------------------------------
 # 名单
 # ---------------------------------------------------------------------------
 

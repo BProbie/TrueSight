@@ -1,5 +1,8 @@
 # 开发指南
 
+> 先看 [PROJECT-MAP](PROJECT-MAP.md) 了解模块层级与依赖方向；
+> 计划、已完成与明确不做见 [ROADMAP](ROADMAP.md)。
+
 ## 一、环境准备（一条命令）
 
 ```powershell

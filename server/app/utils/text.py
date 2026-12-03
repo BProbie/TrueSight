@@ -6,7 +6,70 @@
 
 from __future__ import annotations
 
+import unicodedata
 from collections.abc import Iterable
+
+#: 零宽 / 方向控制字符：常被用来打断关键词匹配，肉眼不可见。
+_ZERO_WIDTH = dict.fromkeys(
+    map(ord, "\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\ufeff\u00ad"),
+    None,
+)
+
+#: 常见同形字（西里尔 / 希腊字母）→ 拉丁字母，用于文本匹配而不是展示。
+_HOMOGLYPHS = str.maketrans(
+    {
+        "а": "a",
+        "е": "e",
+        "о": "o",
+        "р": "p",
+        "с": "c",
+        "у": "y",
+        "х": "x",
+        "і": "i",
+        "ј": "j",
+        "ѕ": "s",
+        "ԁ": "d",
+        "ɡ": "g",
+        "һ": "h",
+        "ӏ": "l",
+        "ο": "o",
+        "α": "a",
+        "ν": "v",
+        "ρ": "p",
+        "τ": "t",
+        "υ": "u",
+        "χ": "x",
+        "ι": "i",
+        "κ": "k",
+        "ѵ": "v",
+    }
+)
+
+
+def strip_zero_width(text: str) -> str:
+    """删除零宽与方向控制字符。"""
+    return text.translate(_ZERO_WIDTH)
+
+
+def count_zero_width(text: str) -> int:
+    """统计零宽 / 方向控制字符数量（用于识别文本混淆）。"""
+    return sum(1 for char in text if ord(char) in _ZERO_WIDTH)
+
+
+def normalize_for_matching(text: str) -> str:
+    """归一化用于关键词/品牌匹配的文本。
+
+    * NFKC 合并全角/兼容字符；
+    * 删除零宽字符；
+    * 把常见西里尔/希腊同形字映射回拉丁字母；
+    * 使用 ``casefold`` 做大小写无关匹配。
+
+    只用于匹配，不覆盖页面原文；报告与证据仍应保留原始文本。
+    """
+    normalized = unicodedata.normalize("NFKC", text or "")
+    normalized = strip_zero_width(normalized)
+    # 先 casefold：西里尔大写 ``Е`` 会折叠成小写 ``е``，再做同形字映射才不会漏。
+    return normalized.casefold().translate(_HOMOGLYPHS)
 
 
 def levenshtein(left: str, right: str, *, cutoff: int | None = None) -> int:

@@ -195,3 +195,50 @@ def test_signals_are_serialisable() -> None:
     payload = signals.summary()
     assert isinstance(payload["reasons"], list)
     assert payload["score"] == signals.score
+
+
+# ---------------------------------------------------------------------------
+# 伪装文本与隐藏文案（1.2.0+）
+# ---------------------------------------------------------------------------
+
+
+def test_hidden_text_is_not_counted_as_visible() -> None:
+    html = """
+    <html><body>
+      <p>欢迎访问</p>
+      <div style="display:none">示例银行 登录 密码</div>
+    </body></html>
+    """
+    extracted = extract_text(html)
+
+    assert "示例银行" not in extracted.visible_text
+    assert "示例银行" in extracted.hidden_text
+    assert extracted.summary()["hidden_text_length"] > 0
+
+
+def test_hidden_brand_and_credential_text_is_flagged() -> None:
+    extracted = extract_text("<div hidden>示例银行 登录 密码</div><p>普通页面</p>")
+    signals = analyze_text(extracted, brand_names=["示例银行"])
+
+    assert signals.hidden_text is True
+    assert any("隐藏" in reason for reason in signals.reasons)
+    assert signals.score >= 20
+
+
+def test_zero_width_brand_is_detected_as_obfuscation() -> None:
+    extracted = extract_text("<p>示\u200b例\u200b银\u200b行 登录</p>")
+    signals = analyze_text(extracted, brand_names=["示例银行"])
+
+    assert signals.brand_mentions >= 1
+    assert signals.obfuscated_text is True
+    assert any("零宽" in reason for reason in signals.reasons)
+
+
+def test_homoglyph_brand_is_detected_after_normalization() -> None:
+    # 首字母是西里尔字母 Е（U+0415），不是拉丁 E。
+    extracted = extract_text("<title>Еxample 官方登录</title>")
+    signals = analyze_text(extracted, brand_names=["Example"])
+
+    assert signals.title_has_brand is True
+    assert signals.obfuscated_text is True
+    assert any("同形" in reason for reason in signals.reasons)

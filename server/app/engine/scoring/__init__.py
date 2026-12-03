@@ -10,6 +10,8 @@
 本地黑名单        固定  命中即定论，权重最高
 威胁情报          固定  外部情报命中
 L0 域名特征       ×0.40 形近/同形异义/DGA
+RDAP 注册信息     ×0.20 新域年龄（仅深检）
+身份证据族        ×0.50 视觉/模板/资源复制（可选）
 L1 文本特征       ×0.25 品牌文案/凭证表单/诱导话术
 TLS 证书          ×0.20 自签名/域名不匹配/过期
 ICP 备案          ×0.15 未查到备案（仅「查过且没有」才计分）
@@ -32,10 +34,15 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.db.enums import Intent, RiskLevel
+from app.engine.analyzers.brand_identity import IdentitySignals
+from app.engine.analyzers.rdap import RdapSignals
 from app.engine.analyzers.ssl_icp import IcpSignals, TlsSignals
 from app.engine.analyzers.text_semantic import TextSignals
 from app.engine.contracts import Verdict
 from app.engine.dga.screening import DomainSignals
+
+#: 评分规则版本。改动权重、闸门或因子时必须同步更新，便于历史命中复算与审计。
+SCORING_VERSION = "scoring-1.2.0"
 
 #: 固定权重（不随来源分值缩放）。
 #:
@@ -47,6 +54,15 @@ THREAT_INTEL_WEIGHT = 35
 
 #: 各来源分值的缩放系数。
 DOMAIN_SCALE = 0.40
+#: 身份证据族（视觉/模板/资源复制）的缩放系数。
+#:
+#: 身份证据是“它是否在冒充谁”的直接证据，权重高于单一文本/证书层；
+#: 单个克隆登录页的身份分通常在 90–100，折算后即可独立进入“可疑”档，
+#: 叠加凭证表单等意图证据后进入“高危”。族内仍由比对模块做相关性折扣，
+#: 避免一个克隆页拿多份满分。该系数是初始先验，后续由离线评测集校准。
+IDENTITY_SCALE = 0.50
+#: RDAP 注册信息（新域年龄）的缩放系数；只在深检路径有值。
+RDAP_SCALE = 0.20
 TEXT_SCALE = 0.25
 TLS_SCALE = 0.20
 ICP_SCALE = 0.15
@@ -97,9 +113,13 @@ class ScoreInput:
     """评分输入：全部字段可选，缺哪一层就少算哪一层。"""
 
     domain_signals: DomainSignals | None = None
+    #: RDAP 注册信息（深检路径）；``None`` 表示本次未查询。
+    rdap_signals: RdapSignals | None = None
     text_signals: TextSignals | None = None
     tls_signals: TlsSignals | None = None
     icp_signals: IcpSignals | None = None
+    #: 品牌身份证据；``None`` 表示本次未做身份比对（与“比对未命中”不同）。
+    identity_signals: IdentitySignals | None = None
     blacklist_hit: bool = False
     threat_intel_hit: bool = False
     protected_asset: str = ""
@@ -110,6 +130,10 @@ class ScoreInput:
         layers: list[str] = []
         if self.domain_signals is not None:
             layers.append("domain")
+        if self.rdap_signals is not None:
+            layers.append("rdap")
+        if self.identity_signals is not None and self.identity_signals.applicable:
+            layers.append("identity")
         if self.text_signals is not None:
             layers.append("text")
         if self.tls_signals is not None:
@@ -137,6 +161,7 @@ class ScoreResult:
 
     def as_dict(self) -> dict[str, Any]:
         return {
+            "version": SCORING_VERSION,
             "score": self.score,
             "risk_level": self.risk_level.value,
             "intent": self.intent.value,
@@ -186,6 +211,32 @@ def score(inputs: ScoreInput) -> ScoreResult:
     )
     factors.extend(
         _layer_factor(
+            name="rdap",
+            source="rdap",
+            raw_score=inputs.rdap_signals.score if inputs.rdap_signals else 0,
+            scale=RDAP_SCALE,
+            details=inputs.rdap_signals.reasons if inputs.rdap_signals else (),
+        )
+    )
+    factors.extend(
+        _layer_factor(
+            name="identity",
+            source="identity",
+            raw_score=(
+                inputs.identity_signals.score
+                if inputs.identity_signals is not None and inputs.identity_signals.applicable
+                else 0
+            ),
+            scale=IDENTITY_SCALE,
+            details=(
+                inputs.identity_signals.reasons
+                if inputs.identity_signals is not None and inputs.identity_signals.applicable
+                else ()
+            ),
+        )
+    )
+    factors.extend(
+        _layer_factor(
             name="text",
             source="text",
             raw_score=inputs.text_signals.score if inputs.text_signals else 0,
@@ -220,6 +271,12 @@ def score(inputs: ScoreInput) -> ScoreResult:
     if floor is not None:
         factors.append(floor)
         total = min(100, total + floor.weight)
+
+    # 身份闸门：已经做了身份比对、但没有任何“复制”证据时，不能仅凭关键词
+    # 或弱域名信号升级为高危。封顶通过一个负权因子实现，保持“分数=因子之和”。
+    total = _apply_identity_gate(inputs, total, factors)
+    # 身份下限：身份证据已经命中时，哪怕其它层很弱，也不能判成“安全”。
+    total = _apply_identity_floor(inputs, total, factors)
 
     intent = classify_intent(inputs, score=total)
 
@@ -283,6 +340,61 @@ def _tld_impersonation_floor(inputs: ScoreInput, total: int) -> RiskFactor | Non
     )
 
 
+def _apply_identity_gate(inputs: ScoreInput, total: int, factors: list[RiskFactor]) -> int:
+    """身份闸门：有基线、已比对、却没有“复制”证据时封顶。
+
+    为什么只封顶、不抬分
+    --------------------
+    “页面提到品牌”是弱证据，正常新闻、经销商、教程都会命中；而“复制了品牌
+    身份”才是仿冒的直接证据。既然本次已经拿到基线并完成比对，那么未命中
+    就应当明确压制分数，而不是让关键词/域名层的零散分把它推到高危。
+
+    只在 ``applicable=True`` 时生效：没有基线或没抓到页面属于“没得比”，
+    不能据此下结论，否则会把降级变成误判。
+    """
+    signals = inputs.identity_signals
+    if signals is None or not signals.applicable or signals.matched:
+        return total
+    cap = SUSPICIOUS_THRESHOLD - 1
+    if total <= cap:
+        return total
+    factors.append(
+        RiskFactor(
+            name="identity_gate",
+            weight=cap - total,
+            source="policy",
+            details=(
+                f"已完成身份比对但未发现模板/资源复制证据，按策略封顶 {cap} 分"
+                "（品牌提及不等于品牌冒用）",
+            ),
+        )
+    )
+    return cap
+
+
+def _apply_identity_floor(inputs: ScoreInput, total: int, factors: list[RiskFactor]) -> int:
+    """身份下限：身份证据命中时，结论至少落到“可疑”。
+
+    为什么需要它：纯图片克隆可能没有文本、没有品牌词、域名也不形近，只有
+    图标/模板命中；如果按线性相加，它可能停在 20 分并被放行。身份复制本身
+    就是仿冒的直接证据，因此给它一个与“同名换 TLD”同级的策略下限。
+    """
+    signals = inputs.identity_signals
+    if signals is None or not signals.applicable or not signals.matched:
+        return total
+    if total >= SUSPICIOUS_THRESHOLD:
+        return total
+    factors.append(
+        RiskFactor(
+            name="identity_floor",
+            weight=SUSPICIOUS_THRESHOLD - total,
+            source="policy",
+            details=("身份证据已命中，按策略至少列为「可疑」",),
+        )
+    )
+    return SUSPICIOUS_THRESHOLD
+
+
 def classify_intent(inputs: ScoreInput, *, score: int) -> Intent:
     """判定仿冒意图。
 
@@ -331,7 +443,10 @@ def _scaled(value: int, scale: float) -> int:
 __all__ = [
     "BLACKLIST_WEIGHT",
     "DANGEROUS_THRESHOLD",
+    "IDENTITY_SCALE",
+    "RDAP_SCALE",
     "RISK_LEVEL_THRESHOLDS",
+    "SCORING_VERSION",
     "SUSPICIOUS_THRESHOLD",
     "RiskFactor",
     "ScoreInput",

@@ -89,6 +89,26 @@ class ProtectedAsset(Base, TimestampMixin):
     notes: Mapped[str] = mapped_column(Text, default="")
 
 
+class BrandProfileRecord(Base, TimestampMixin):
+    """受保护品牌的官方身份基线（页面模板、资源、图标哈希等）。
+
+    基线不是“资产”本身：资产回答“哪些域名属于我”，基线回答“我的品牌页面长什么样”。
+    没有基线时，引擎只能依赖关键词判断，无法区分“新闻提及”与“复制登录页”。
+    """
+
+    __tablename__ = "brand_profiles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    #: 基线对应的受保护域名（规范化小写，唯一）。
+    domain: Mapped[str] = mapped_column(String(255), nullable=False, unique=True, index=True)
+    #: 采集来源（官方页面 URL）。
+    source_url: Mapped[str] = mapped_column(String(1024), default="")
+    #: 结构化基线：模板签名、资源路径、联系方式、图标哈希等（见 brand_identity）。
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict)
+    #: 最后一次成功采集时间（UTC）。
+    captured_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
 class ListEntry(Base, TimestampMixin):
     """黑白名单与字典集条目。"""
 

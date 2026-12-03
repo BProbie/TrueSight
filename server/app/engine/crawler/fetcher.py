@@ -204,6 +204,71 @@ class SafeFetcher:
         """只取正文文本的便捷方法。"""
         return (await self.fetch(url, respect_robots=respect_robots)).text
 
+    async def fetch_asset(self, url: str, *, max_bytes: int = 262_144) -> tuple[bytes, str]:
+        """抓取 favicon/Logo 等图片字节，供品牌身份比对使用。
+
+        与页面抓取共享逐跳 SSRF 校验、跳转上限与超时；不读取 robots：
+        图标是页面已经引用的子资源，robots 约束的是“抓取页面内容”的爬虫，
+        这里只取同页引用的图片，且仍受体积上限与超时约束。
+
+        :return: ``(图片字节, content_type)``
+        :raises SsrfBlockedError: 任一跳命中 SSRF 规则
+        :raises UpstreamRejectedError: 上游 4xx，或返回的不是图片
+        :raises UpstreamError: 网络失败 / 跳转超限 / 上游 5xx
+        """
+        limit = max(1, min(max_bytes, 2 * 1024 * 1024))
+        current = normalize_url(url)
+        self._ssrf.assert_allowed(current)
+        hops = 0
+        max_hops = self._settings.goto.max_redirect_hops
+
+        while True:
+            async with self._stream(current.full_url) as response:
+                status = response.status_code
+                headers = {key.lower(): value for key, value in response.headers.items()}
+                if status in REDIRECT_CODES:
+                    location = headers.get("location", "")
+                    if not location:
+                        raise UpstreamError(
+                            f"上游返回 {status} 但缺少 Location",
+                            detail={"status_code": status},
+                        )
+                    hops += 1
+                    if hops > max_hops:
+                        raise UpstreamError(
+                            "跳转层级超过上限",
+                            detail={"hops": hops, "max_hops": max_hops},
+                        )
+                    current = normalize_url(urljoin(current.full_url, location))
+                    self._ssrf.assert_allowed(current)
+                    continue
+                if status >= 500:
+                    raise UpstreamError("上游服务异常", detail={"status_code": status})
+                if status >= 400:
+                    raise UpstreamRejectedError(
+                        "上游拒绝了本次抓取", detail={"status_code": status}
+                    )
+
+                content_type = headers.get("content-type", "").split(";")[0].strip().lower()
+                if content_type and not (
+                    content_type.startswith("image/") or content_type == "application/octet-stream"
+                ):
+                    raise UpstreamRejectedError(
+                        "上游返回的不是图片资源",
+                        detail={"content_type": content_type},
+                    )
+
+                chunks: list[bytes] = []
+                total = 0
+                async for chunk in response.aiter_bytes():
+                    if total + len(chunk) > limit:
+                        chunks.append(chunk[: limit - total])
+                        total = limit
+                        break
+                    chunks.append(chunk)
+                    total += len(chunk)
+                return b"".join(chunks), content_type or "application/octet-stream"
+
     # -- 内部 -------------------------------------------------------------
 
     @asynccontextmanager

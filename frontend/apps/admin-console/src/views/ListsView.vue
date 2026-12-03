@@ -37,6 +37,24 @@ const selectedDictionaryIds = ref<number[]>([]);
 const dictionaryFile = ref<File | null>(null);
 const importNotice = ref('');
 
+interface BrandProfileView {
+  domain: string;
+  source_url: string;
+  captured_at: string;
+  aliases: string[];
+  template_tokens: number;
+  resource_paths: number;
+  asset_tokens: number;
+  favicon_hashes: number;
+  logo_hashes: number;
+  has_features: boolean;
+}
+
+const brandProfiles = ref<BrandProfileView[]>([]);
+const brandLoading = ref(false);
+const brandBusy = ref('');
+const brandError = ref('');
+
 /** 正在编辑的对象；为 null 时表示没有打开编辑区。 */
 const editingAsset = ref<{
   id: number;
@@ -93,6 +111,76 @@ async function load() {
     error.value = caught instanceof ApiError ? caught.message : '加载失败';
   } finally {
     loading.value = false;
+  }
+}
+
+/** 资产值可能是 URL；基线只按域名匹配。 */
+function assetDomain(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .split('/')[0]
+    .replace(/\.$/, '');
+}
+
+function brandProfileFor(value: string): BrandProfileView | null {
+  const domain = assetDomain(value);
+  return (
+    brandProfiles.value.find(
+      (item) => item.domain === domain || item.domain.endsWith(`.${domain}`),
+    ) ?? null
+  );
+}
+
+function brandDomainFor(value: string): string {
+  return brandProfileFor(value)?.domain ?? assetDomain(value);
+}
+
+async function loadBrandProfiles(): Promise<void> {
+  brandLoading.value = true;
+  brandError.value = '';
+  try {
+    const data = await api.get<{ items: BrandProfileView[] }>('/admin/brand-profiles');
+    brandProfiles.value = data.items ?? [];
+  } catch (caught) {
+    brandError.value = caught instanceof ApiError ? caught.message : '品牌基线加载失败';
+  } finally {
+    brandLoading.value = false;
+  }
+}
+
+async function captureBrand(domain: string): Promise<void> {
+  brandBusy.value = domain;
+  brandError.value = '';
+  notice.value = '';
+  try {
+    const result = await api.post<BrandProfileView>('/admin/brand-profiles', { domain });
+    notice.value = result.has_features
+      ? `品牌基线已采集：模板 ${result.template_tokens} 项、资源 ${result.asset_tokens} 项`
+      : '采集完成，但未提取到可用特征；请改用登录页或静态首页重试';
+    await loadBrandProfiles();
+  } catch (caught) {
+    brandError.value = caught instanceof ApiError ? caught.message : '品牌基线采集失败';
+  } finally {
+    brandBusy.value = '';
+  }
+}
+
+async function removeBrand(domain: string): Promise<void> {
+  if (!globalThis.confirm(`确认删除「${domain}」的品牌基线？删除后该资产将退回仅关键词判定。`)) {
+    return;
+  }
+  brandBusy.value = domain;
+  brandError.value = '';
+  try {
+    await api.del(`/admin/brand-profiles/${encodeURIComponent(domain)}`, { confirm: 'true' });
+    notice.value = `品牌基线已删除：${domain}`;
+    await loadBrandProfiles();
+  } catch (caught) {
+    brandError.value = caught instanceof ApiError ? caught.message : '品牌基线删除失败';
+  } finally {
+    brandBusy.value = '';
   }
 }
 
@@ -387,8 +475,11 @@ async function uploadDictionary(dryRun: boolean) {
   }
 }
 
-// KeepAlive 每次回到本页刷新名单；表单草稿与行内编辑状态保持不变。
-onActivated(load);
+// KeepAlive 每次回到本页刷新名单与品牌基线；表单草稿与行内编辑状态保持不变。
+onActivated(() => {
+  void load();
+  void loadBrandProfiles();
+});
 </script>
 
 <template>
@@ -413,10 +504,13 @@ onActivated(load);
     </div>
     <p v-if="error" class="bad">{{ error }}</p>
     <p v-if="notice" class="ok">{{ notice }}</p>
+    <p v-if="brandError" class="bad">{{ brandError }}</p>
     <p class="notice">
       受保护资产同时是白名单成员与品牌基准：可以停用（保留在册、随时恢复），
       也可以删除（需二次确认）。删除后该域名不再被视为自家资产，审计里会保留删除前快照。
       所有改动都会立即失效名单缓存，goto 下一个请求即读到新名单。
+      「品牌基线」会抓取官方登录页的模板、资源与图标哈希，用于识别复制品牌身份的仿冒站；
+      未采集基线时，检测退回仅关键词判定。
     </p>
   </section>
 
@@ -429,6 +523,7 @@ onActivated(load);
           <th>品牌名</th>
           <th>关键词</th>
           <th>状态</th>
+          <th>品牌基线</th>
           <th>加入时间</th>
           <th>操作</th>
         </tr>
@@ -442,6 +537,38 @@ onActivated(load);
             <span class="badge" :class="asset.enabled ? 'ok' : 'muted'">
               {{ asset.enabled ? '生效中' : '已停用' }}
             </span>
+          </td>
+          <td>
+            <template v-if="brandProfileFor(asset.value)">
+              <span class="badge ok">已采集</span>
+              <button
+                class="ghost small"
+                type="button"
+                :disabled="busy || brandBusy !== ''"
+                @click="captureBrand(brandDomainFor(asset.value))"
+              >
+                {{ brandBusy === brandDomainFor(asset.value) ? '采集中…' : '更新' }}
+              </button>
+              <button
+                class="ghost small danger"
+                type="button"
+                :disabled="busy || brandBusy !== ''"
+                @click="removeBrand(brandDomainFor(asset.value))"
+              >
+                删除
+              </button>
+            </template>
+            <template v-else>
+              <span class="badge muted">未采集</span>
+              <button
+                class="ghost small"
+                type="button"
+                :disabled="busy || brandBusy !== '' || !asset.enabled"
+                @click="captureBrand(assetDomain(asset.value))"
+              >
+                {{ brandBusy === assetDomain(asset.value) ? '采集中…' : '采集' }}
+              </button>
+            </template>
           </td>
           <td class="muted">{{ formatTime(asset.created_at) }}</td>
           <td>
@@ -477,7 +604,7 @@ onActivated(load);
           </td>
         </tr>
         <tr v-if="assets.length === 0">
-          <td colspan="6">
+          <td colspan="7">
             <LoadingBlock v-if="loading" compact text="正在加载受保护资产…" />
             <span v-else class="muted">尚未登记受保护资产。</span>
           </td>

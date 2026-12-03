@@ -10,6 +10,8 @@
 | **按界面逐页学会日常使用** | [USAGE.md](USAGE.md) | 20 分钟 |
 | **账号登录、套餐订阅、A 端平台与构建隔离** | [PLATFORM.md](PLATFORM.md) | 20 分钟 |
 | 看懂它整体怎么运作 | [ARCHITECTURE.md](ARCHITECTURE.md) | 15 分钟 |
+| **看清模块层级、依赖方向与改哪里** | [PROJECT-MAP.md](PROJECT-MAP.md) | 10 分钟 |
+| **知道已完成、待做与明确不做** | [ROADMAP.md](ROADMAP.md) | 10 分钟 |
 | **深入代码：关键设计、实现细节与踩坑** | [IMPLEMENTATION.md](IMPLEMENTATION.md) | 30 分钟 |
 | 搞清检测能力与评分怎么定 | [DETECTION.md](DETECTION.md) | 20 分钟 |
 | **知道现在有什么、哪些没做、边界在哪** | [STATUS.md](STATUS.md) | 10 分钟 |
@@ -50,4 +52,5 @@
 * 所有文档与代码注释使用中文；术语首次出现时给出英文原词（便于检索官方资料）；
 * 每个「设计决定」都写清**为什么**，不只写「是什么」——因为答辩与交接时被问的都是为什么；
 * 明确区分「**已实现**」与「**明确降级/未实现**」：后者不是缺陷隐瞒，而是方案里的分级策略
-  （见 [FAQ](FAQ.md#六哪些是明确降级而不是没做)）。
+  （见 [FAQ](FAQ.md#六哪些是明确降级而不是没做)）；
+* 模块增删同步 [PROJECT-MAP](PROJECT-MAP.md)，方案进度与边界同步 [ROADMAP](ROADMAP.md)。

@@ -613,6 +613,7 @@ async def test_summary_is_public_safe() -> None:
         "intent",
         "reasons",
         "degraded",
+        "confidence",
         "skipped_capabilities",
     }
     assert summary["domain"] == "example-login.top"

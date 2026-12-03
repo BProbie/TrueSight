@@ -6,6 +6,7 @@
 * :mod:`app.api.local.services` —— 服务（开关、能力健康、立即执行任务）
 * :mod:`app.api.local.models` —— 模型（供应商 CRUD 与路由视图）
 * :mod:`app.api.local.lists` —— 名单（受保护资产与黑白名单）
+* :mod:`app.api.local.brands` —— 品牌身份基线（模板、资源与图标哈希）
 * :mod:`app.api.local.settings` —— 设置（白名单参数）
 * :mod:`app.api.local.logs` —— 日志（命中、任务、审计、举报留痕）
 * :mod:`app.api.local.storage` —— 存储（占用统计、打开目录、清理）
@@ -21,6 +22,7 @@ from fastapi import APIRouter
 
 from app.api.local import (
     announcements,
+    brands,
     home,
     intel,
     lists,
@@ -39,6 +41,7 @@ PAGE_ROUTERS: tuple[APIRouter, ...] = (
     services.router,
     models.router,
     lists.router,
+    brands.router,
     settings.router,
     logs.router,
     intel.router,

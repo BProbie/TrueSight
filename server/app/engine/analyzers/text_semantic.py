@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 
 from app.core.logging import get_logger
-from app.utils.text import count_occurrences
+from app.utils.text import count_occurrences, count_zero_width, normalize_for_matching
 
 logger = get_logger(__name__)
 
@@ -82,6 +82,37 @@ INVESTMENT_KEYWORDS: tuple[str, ...] = (
 #: 需要从可见文本里剔除的脚本/样式标签内容。
 _SKIP_TAGS = frozenset({"script", "style", "noscript", "template", "svg"})
 
+#: HTML 的空元素：它们没有结束标签，隐藏状态不能为它们累加深度。
+_VOID_TAGS = frozenset(
+    {
+        "area",
+        "base",
+        "br",
+        "col",
+        "embed",
+        "hr",
+        "img",
+        "input",
+        "link",
+        "meta",
+        "param",
+        "source",
+        "track",
+        "wbr",
+    }
+)
+
+#: 常见的「视觉隐藏但文本仍在 DOM 中」写法。
+_HIDDEN_STYLE_RE = re.compile(
+    r"(display\s*:\s*none"
+    r"|visibility\s*:\s*hidden"
+    r"|font-size\s*:\s*0(?:\.0+)?(?:px|em|rem)?"
+    r"|color\s*:\s*transparent"
+    r"|left\s*:\s*-\d{3,}px"
+    r"|text-indent\s*:\s*-\d{3,}px)",
+    re.I,
+)
+
 #: 联系方式提取用的正则。
 _EMAIL_RE = re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+")
 _PHONE_RE = re.compile(
@@ -110,6 +141,8 @@ class ExtractedText:
     form_count: int = 0
     password_fields: int = 0
     lang: str = ""
+    #: 视觉隐藏但存在于 DOM 中的文本（用于识别“躲避人工检查”的隐藏文案）。
+    hidden_text: str = ""
 
     @property
     def text_length(self) -> int:
@@ -120,6 +153,7 @@ class ExtractedText:
             "title": self.title,
             "description": self.description,
             "text_length": self.text_length,
+            "hidden_text_length": len(self.hidden_text),
             "link_count": len(self.links),
             "email_count": len(self.emails),
             "phone_count": len(self.phones),
@@ -138,6 +172,8 @@ class _Extractor(HTMLParser):
         self._skip_depth = 0
         self._in_title = False
         self._text_parts: list[str] = []
+        self._hidden_parts: list[str] = []
+        self._hidden_depth = 0
         self._links: list[str] = []
         self._forms = 0
         self._password_fields = 0
@@ -149,8 +185,16 @@ class _Extractor(HTMLParser):
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = {key.lower(): (value or "") for key, value in attrs}
+        if self._hidden_depth:
+            if tag not in _VOID_TAGS:
+                self._hidden_depth += 1
+            return
         if tag in _SKIP_TAGS:
             self._skip_depth += 1
+            return
+        if _is_hidden(attributes):
+            if tag not in _VOID_TAGS:
+                self._hidden_depth = 1
             return
         if tag == "html":
             self.lang = attributes.get("lang", "").split(",")[0].strip().lower()
@@ -172,6 +216,10 @@ class _Extractor(HTMLParser):
                 self._password_fields += 1
 
     def handle_endtag(self, tag: str) -> None:
+        if self._hidden_depth:
+            if tag not in _VOID_TAGS:
+                self._hidden_depth = max(0, self._hidden_depth - 1)
+            return
         if tag in _SKIP_TAGS:
             self._skip_depth = max(0, self._skip_depth - 1)
             return
@@ -179,6 +227,10 @@ class _Extractor(HTMLParser):
             self._in_title = False
 
     def handle_data(self, data: str) -> None:
+        if self._hidden_depth:
+            if sum(len(part) for part in self._hidden_parts) < self.max_chars:
+                self._hidden_parts.append(data)
+            return
         if self._skip_depth:
             return
         chunk = data.strip()
@@ -196,10 +248,12 @@ class _Extractor(HTMLParser):
     def result(self) -> ExtractedText:
         visible = _WHITESPACE_RE.sub(" ", " ".join(self._text_parts)).strip()
         visible = visible[: self.max_chars]
+        hidden = _WHITESPACE_RE.sub(" ", " ".join(self._hidden_parts)).strip()
         return ExtractedText(
             title=_WHITESPACE_RE.sub(" ", self.title).strip(),
             description=_WHITESPACE_RE.sub(" ", self.description).strip(),
             visible_text=visible,
+            hidden_text=hidden[: self.max_chars],
             links=tuple(dict.fromkeys(self._links)),
             emails=tuple(dict.fromkeys(_EMAIL_RE.findall(visible))),
             phones=tuple(dict.fromkeys(_PHONE_RE.findall(visible))),
@@ -236,6 +290,10 @@ class TextSignals:
     investment_hits: tuple[str, ...] = ()
     credential_form: bool = False
     contact_domain_mismatch: bool = False
+    #: 页面是否包含隐藏的品牌/凭证/投资文案（常见于「对用户与审核展示不同内容」）。
+    hidden_text: bool = False
+    #: 是否使用零宽字符或同形字混淆文本。
+    obfuscated_text: bool = False
     score: int = 0
     reasons: tuple[str, ...] = field(default_factory=tuple)
 
@@ -251,6 +309,8 @@ class TextSignals:
             "investment_hits": list(self.investment_hits),
             "credential_form": self.credential_form,
             "contact_domain_mismatch": self.contact_domain_mismatch,
+            "hidden_text": self.hidden_text,
+            "obfuscated_text": self.obfuscated_text,
             "score": self.score,
             "reasons": list(self.reasons),
         }
@@ -271,12 +331,14 @@ def analyze_text(
     :param brand_keywords: 品牌关键词（用于正文提及计数）。
     :param official_domains: 官方域名，用于识别「联系方式域名不匹配」。
     """
-    haystack = f"{extracted.title} {extracted.description} {extracted.visible_text}".lower()
-
-    title_lower = extracted.title.lower()
-    title_has_brand = any(
-        name.strip().lower() in title_lower for name in brand_names if name.strip()
+    haystack = normalize_for_matching(
+        f"{extracted.title} {extracted.description} {extracted.visible_text}"
     )
+    raw_haystack = f"{extracted.title} {extracted.description} {extracted.visible_text}"
+
+    title_lower = normalize_for_matching(extracted.title)
+    normalized_names = tuple(normalize_for_matching(name) for name in brand_names if name.strip())
+    title_has_brand = any(name in title_lower for name in normalized_names)
     # 统计「出现次数」而非「命中关键词个数」，否则大小写变体会重复计数。
     brand_mentions = count_occurrences(haystack, [*brand_names, *brand_keywords])
     credential_hits = _collect_hits(haystack, credential_keywords)
@@ -284,6 +346,19 @@ def analyze_text(
     credential_form = extracted.password_fields > 0
 
     contact_domain_mismatch = _has_contact_mismatch(extracted, official_domains)
+
+    hidden_haystack = normalize_for_matching(extracted.hidden_text)
+    hidden_signal = bool(hidden_haystack.strip()) and (
+        any(name in hidden_haystack for name in normalized_names)
+        or bool(_collect_hits(hidden_haystack, credential_keywords))
+        or bool(_collect_hits(hidden_haystack, investment_keywords))
+    )
+    obfuscated = count_zero_width(raw_haystack) >= 3
+    if not obfuscated and normalized_names:
+        raw_lower = raw_haystack.casefold()
+        obfuscated = any(name in haystack for name in normalized_names) and not any(
+            name in raw_lower for name in normalized_names
+        )
 
     reasons: list[str] = []
     score = 0
@@ -306,6 +381,12 @@ def analyze_text(
     if contact_domain_mismatch:
         reasons.append("页面联系方式的域名与官方域名不一致")
         score += 15
+    if hidden_signal:
+        reasons.append("页面包含隐藏的品牌/凭证文案（可能用于规避人工检查）")
+        score += 20
+    if obfuscated:
+        reasons.append("页面使用零宽字符或同形字符混淆文本")
+        score += 10
 
     return TextSignals(
         title_has_brand=title_has_brand,
@@ -314,6 +395,8 @@ def analyze_text(
         investment_hits=investment_hits,
         credential_form=credential_form,
         contact_domain_mismatch=contact_domain_mismatch,
+        hidden_text=hidden_signal,
+        obfuscated_text=obfuscated,
         score=min(100, score),
         reasons=tuple(reasons),
     )
@@ -322,6 +405,18 @@ def analyze_text(
 # ---------------------------------------------------------------------------
 # 内部
 # ---------------------------------------------------------------------------
+
+
+def _is_hidden(attributes: dict[str, str]) -> bool:
+    """判断元素是否用常见 CSS/HTML 手法隐藏文本。
+
+    ``aria-hidden`` 不算：它只影响辅助技术，文本通常仍然可见；
+    这里只关心「用户看不见、但 DOM 里存在」的文案。
+    """
+    if "hidden" in attributes:
+        return True
+    style = attributes.get("style", "")
+    return bool(style and _HIDDEN_STYLE_RE.search(style))
 
 
 def _collect_hits(text: str, keywords: Sequence[str], *, limit: int = 8) -> tuple[str, ...]:

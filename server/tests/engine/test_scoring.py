@@ -353,6 +353,7 @@ def test_text_layer_without_evidence_does_not_claim_intent() -> None:
 def test_result_is_serialisable() -> None:
     result = score(ScoreInput(blacklist_hit=True, domain_signals=domain(60)))
     payload = result.as_dict()
+    assert payload["version"] == "scoring-1.2.0"
     assert payload["score"] == result.score
     assert payload["risk_level"] == result.risk_level.value
     assert isinstance(payload["factors"], list)
